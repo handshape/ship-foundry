@@ -470,7 +470,9 @@ function makeTruncatedIcosahedron(r) {
   return geo
 }
 
-function makeSurfaceQuery(hullGroup, hullInfo) {
+// Exported (no behavior change) so secondary-hull seating (core/generator/
+// secondary.js) can reuse the same hull-surface query (surfaceAt / maxSideAt).
+export function makeSurfaceQuery(hullGroup, hullInfo) {
   const top = resolveAnchor(hullInfo.anchors, 'top', new THREE.Vector3(0, 0, 0))
   const bottom = resolveAnchor(hullInfo.anchors, 'bottom', new THREE.Vector3(0, 0, 0))
   const port = resolveAnchor(hullInfo.anchors, 'port', new THREE.Vector3(-1, 0, 0))
@@ -496,8 +498,12 @@ function makeSurfaceQuery(hullGroup, hullInfo) {
   // distance (see surfaceRadiusAt).
   const FREEFORM_SECTORS = 24
   const isFreeform = !!hullInfo.freeform
+  // The sector table stores the FURTHEST origin distance per (bin, sector). The
+  // sentinel for "unpopulated" is -Infinity (not Infinity) so the max update
+  // `if (r > table[sec]) table[sec] = r` actually writes (r >= 0 > -Infinity);
+  // a populated sector holds a radius >= 0.
   const sectorTables = isFreeform
-    ? Array.from({ length: NBINS }, () => new Float64Array(FREEFORM_SECTORS).fill(Infinity))
+    ? Array.from({ length: NBINS }, () => new Float64Array(FREEFORM_SECTORS).fill(-Infinity))
     : null
   const binIndex = (z) => {
     const f = (z + halfLen) / (2 * halfLen) // 0 at stern .. 1 at nose
@@ -704,12 +710,12 @@ function makeSurfaceQuery(hullGroup, hullInfo) {
     const f = sectorF - Math.floor(sectorF)
     const r0 = tbl[k0]
     const r1 = tbl[k1]
-    if (r0 === Infinity && r1 === Infinity) {
+    if (r0 === -Infinity && r1 === -Infinity) {
       // Both bracketing sectors empty: nearest populated sector (circular).
       let best = -1
       let bestDist = Infinity
       for (let s = 0; s < FREEFORM_SECTORS; s++) {
-        if (tbl[s] === Infinity) continue
+        if (tbl[s] === -Infinity) continue
         let d = Math.abs(s - k0)
         d = Math.min(d, FREEFORM_SECTORS - d)
         if (d < bestDist) {
@@ -719,15 +725,15 @@ function makeSurfaceQuery(hullGroup, hullInfo) {
       }
       return best >= 0 ? tbl[best] : null
     }
-    if (r0 === Infinity) return r1
-    if (r1 === Infinity) return r0
+    if (r0 === -Infinity) return r1
+    if (r1 === -Infinity) return r0
     return lerp(r0, r1, clamp(f, 0, 1))
   }
   const sectorRadiusAt = (angle, b) => {
     const table = sectorTables[b]
     // Nearest populated sector (circular scan) within a bin.
     const populated = (tbl) => {
-      for (let s = 0; s < FREEFORM_SECTORS; s++) if (tbl[s] !== Infinity) return true
+      for (let s = 0; s < FREEFORM_SECTORS; s++) if (tbl[s] !== -Infinity) return true
       return false
     }
     if (!populated(table)) {

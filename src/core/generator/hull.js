@@ -74,8 +74,9 @@ const MIN_PROFILE_PTS = 8
 const SKIN_SEED_SALT = 0x534b494e // 'SKIN'
 // SKIN_CTRL_STATIONS: the number of LONGITUDINAL CONTROL RINGS in a skin cage.
 // (Tessellation density is the fixed SKIN_RINGS/SKIN_GIRTH from nurbs.js; the
-// control cage is coarser than the tessellation.)
-const SKIN_CTRL_STATIONS = 16
+// control cage is coarser than the tessellation.) Exported so the shell's
+// fairing cage (core/generator/shell.js) reuses the same longitudinal resolution.
+export const SKIN_CTRL_STATIONS = 16
 // Invariant bounds (see the skin-builder invariants in the module doc): the
 // slug's section-center meander stays within this fraction of the local
 // half-height so the origin (0,0) remains inside every cross-section.
@@ -1305,6 +1306,19 @@ function buildAnchors(info, { topY, bottomY, foreZ, aftZ }) {
     fore: new THREE.Vector3(0, topY * 0.4, foreZ),
     aft: new THREE.Vector3(0, 0, aftZ),
   }
+}
+
+// Envelope + anchors derived from a group's tessellated geometry (traversed
+// vertices). The spine uses this for the COMBINED hull group (primary +
+// secondary hulls) to build a HullInfo-style target for module placement.
+// `skinEnvelope` (the skin path in generateHull) returns only the six extrema
+// and is left untouched; this wraps it and adds anchors built from the
+// geometry beam (starX - portX), so the anchor port/starboard sit at
+// +/- (starX - portX) / 2 about the origin.
+export function groupEnvelope(group, { length, beam, height }) {
+  const e = skinEnvelope(group, { length, beam, height })
+  const anchors = buildAnchors({ beam: e.starX - e.portX }, { topY: e.topY, bottomY: e.bottomY, foreZ: e.foreZ, aftZ: e.aftZ })
+  return { topY: e.topY, bottomY: e.bottomY, portX: e.portX, starX: e.starX, foreZ: e.foreZ, aftZ: e.aftZ, anchors }
 }
 
 // --- main --------------------------------------------------------------------

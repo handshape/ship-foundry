@@ -254,6 +254,14 @@ function normalizeParams(params = {}) {
     },
     size: clampInt(params.size, 64, 2048, DEFAULT_TEXTURE_SIZE),
     seed: params.seed ?? 0,
+    // height: which normal-map sources contribute relief. 'auto' (the default)
+    // keeps each source's own enabled-gate (today's behavior); an array names
+    // the exact sources ('panels' | 'greebles' | 'scratches' | 'organic').
+    height: Array.isArray(params.height) ? [...params.height] : 'auto',
+    // emissivePattern: the emissive map's layout ('windows' = today's behavior).
+    emissivePattern: ['windows', 'none', 'strip', 'organelles'].includes(params.emissivePattern)
+      ? params.emissivePattern
+      : 'windows',
   }
   return p
 }
@@ -752,6 +760,11 @@ function buildNormalMap(size, rng, p) {
   nctx.fillStyle = 'rgb(128,128,255)'
   nctx.fillRect(0, 0, size, size)
 
+  // Height-source gate: 'auto' (the default) keeps each source's own enabled
+  // gate (today's behavior); an array names the exact sources that contribute
+  // relief. `autoGate` is the gate used when height === 'auto'.
+  const on = (src, autoGate) => (p.height === 'auto' ? autoGate : p.height.includes(src))
+
   const normalLine = (x1, y1, x2, y2, strength) => {
     // A groove: darken the G channel (push down) along the line.
     const s = Math.round(strength * 60)
@@ -774,7 +787,7 @@ function buildNormalMap(size, rng, p) {
   // drawPanelLines (seed + PANEL_SEED_SALT) so the jitter values — and
   // therefore the groove positions — align exactly with the coloured panel
   // lines.
-  if (p.panelLines.enabled) {
+  if (on('panels', p.panelLines.enabled)) {
     const plRng = createRng((p.seed + PANEL_SEED_SALT) >>> 0)
     const cells = PANEL_BASE_CELLS + Math.round(p.panelLines.weight * PANEL_CELL_SPAN)
     const step = size / cells
@@ -801,7 +814,7 @@ function buildNormalMap(size, rng, p) {
   // greeble as the albedo's drawGreebles (kind, cx, cy, w, h, shade) so the
   // bump positions align exactly with the coloured greebles. Only cx/cy are
   // used for the bump centre; the rest are consumed to keep the RNG in sync.
-  if (p.greebles.enabled) {
+  if (on('greebles', p.greebles.enabled)) {
     const gRng = createRng((p.seed + GREEBLE_SEED_SALT) >>> 0)
     const count = Math.round(GREEBLE_BASE + p.greebles.density * GREEBLE_SPAN)
     for (let i = 0; i < count; i++) {
@@ -822,18 +835,20 @@ function buildNormalMap(size, rng, p) {
   }
 
   // Scratch grooves (diagonal, subtle).
-  const scratches = Math.round(5 + (p.wear.enabled ? p.wear.amount * 25 : 0))
-  for (let i = 0; i < scratches; i++) {
-    const x = rng.range(0, size)
-    const y = rng.range(0, size)
-    const len = rng.range(size * 0.02, size * 0.08)
-    const ang = rng.range(0, Math.PI * 2)
-    normalLine(x, y, x + Math.cos(ang) * len, y + Math.sin(ang) * len, 0.3)
+  if (on('scratches', true)) {
+    const scratches = Math.round(5 + (p.wear.enabled ? p.wear.amount * 25 : 0))
+    for (let i = 0; i < scratches; i++) {
+      const x = rng.range(0, size)
+      const y = rng.range(0, size)
+      const len = rng.range(size * 0.02, size * 0.08)
+      const ang = rng.range(0, Math.PI * 2)
+      normalLine(x, y, x + Math.cos(ang) * len, y + Math.sin(ang) * len, 0.3)
+    }
   }
 
   // Organic pattern relief: uses the same derived seed as the albedo so the
   // normal map aligns with the colour map.
-  if (p.organic.enabled) {
+  if (on('organic', p.organic.enabled)) {
     const oRng = createRng((p.seed + ORGANIC_SEED_SALT) >>> 0)
     if (p.organic.style === 'voronoi') {
       // Per-pixel: normal points away from the cell border (toward seed),
@@ -997,12 +1012,63 @@ function buildAO(size, rng, p) {
 // density is modulated by UV.u (girth fraction): the hull's vertical surfaces
 // (port/starboard sides) map to u ≈ 0.25 and u ≈ 0.75, so windows are denser
 // there. The horizontal surfaces (top/bottom) at u ≈ 0 and u ≈ 0.5 get fewer.
+// Emissive pattern 'strip': 1-3 horizontal bands (constant canvas-y, spanning
+// the full x axis = the hull's length) at seeded y/width, reading as fore-aft
+// heat lines. Deterministic in `rng`.
+function buildEmissiveStrip(ctx, size, rng, density) {
+  const count = 1 + rng.int(0, 2)
+  const alpha = 0.5 + 0.4 * density
+  for (let i = 0; i < count; i++) {
+    const y = rng.range(0.1, 0.9) * size
+    const h = rng.range(0.02, 0.08) * size
+    ctx.fillStyle = `rgba(255,255,255,${alpha})`
+    ctx.fillRect(0, y - h / 2, size, h)
+  }
+}
+
+// Emissive pattern 'organelles': 5-10 seeded clusters, each a Gaussian-ish
+// spread of 3-12 bright dots, reading as bioluminescent organelle clusters.
+// Deterministic in `rng`.
+function buildEmissiveOrganelles(ctx, size, rng, density) {
+  const alpha = 0.4 + 0.5 * density
+  const clusters = 5 + rng.int(0, 5)
+  const dotR = Math.max(1, size * 0.004)
+  for (let c = 0; c < clusters; c++) {
+    const cx = rng.range(0.1, 0.9) * size
+    const cy = rng.range(0.1, 0.9) * size
+    const spread = rng.range(0.03, 0.1) * size
+    const dots = 3 + rng.int(0, 9)
+    for (let d = 0; d < dots; d++) {
+      // Triangular (sum of two uniforms) offset approximates a Gaussian spread.
+      const gx = (rng.range(0, 1) + rng.range(0, 1) - 1) * spread
+      const gy = (rng.range(0, 1) + rng.range(0, 1) - 1) * spread
+      ctx.fillStyle = `rgba(255,255,255,${alpha})`
+      ctx.beginPath()
+      ctx.arc(cx + gx, cy + gy, dotR, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+}
+
 function buildEmissiveMap(size, rng, p) {
   const canvas = makeCanvas(size)
   const ctx = canvas.getContext('2d')
   // Black = no emissive.
   ctx.fillStyle = '#000000'
   ctx.fillRect(0, 0, size, size)
+
+  // Emissive pattern (surface role): 'none' stays black, 'strip'/'organelles'
+  // are seeded layouts; 'windows' (the default) is today's behaviour.
+  if (p.emissivePattern === 'none') return canvas
+  if (p.emissivePattern === 'strip') {
+    buildEmissiveStrip(ctx, size, rng, p.windows.density)
+    return canvas
+  }
+  if (p.emissivePattern === 'organelles') {
+    buildEmissiveOrganelles(ctx, size, rng, p.windows.density)
+    return canvas
+  }
+
   if (!p.windows.enabled) return canvas
 
   const density = p.windows.density
@@ -1086,7 +1152,7 @@ export function generateTextures(params = {}) {
 // Build a ready MeshPhysicalMaterial from generated texture maps.
 // MeshPhysicalMaterial extends MeshStandardMaterial with clearcoat (painted
 // hull look: glossy top layer over the base texture).
-export function createShipMaterial(textures = {}, { emissive, clearcoat = 0.4 } = {}) {
+export function createShipMaterial(textures = {}, { emissive, clearcoat = 0.4, clearcoatRoughness, metalness, roughness, normalScale, color, emissiveIntensity } = {}) {
   const emissiveColor = emissive ?? null
   const material = new THREE.MeshPhysicalMaterial({
     map: textures.map ?? null,
@@ -1103,13 +1169,22 @@ export function createShipMaterial(textures = {}, { emissive, clearcoat = 0.4 } 
     clearcoat,
     clearcoatRoughness: 0.25,
   })
+  // Per-role PBR overrides (surface roles). Each is applied only when provided,
+  // so the default call (hull / module materials) is byte-identical to before.
+  // `color` may be a hex string (roleMaterialOptions) or a THREE.Color; `set`
+  // handles both.
+  if (clearcoatRoughness !== undefined) material.clearcoatRoughness = clearcoatRoughness
+  if (metalness !== undefined) material.metalness = metalness
+  if (roughness !== undefined) material.roughness = roughness
+  if (normalScale !== undefined) material.normalScale = new THREE.Vector2(normalScale, normalScale)
+  if (color !== undefined) material.color.set(color)
   // Emissive: the glow colour (palette[3]) is multiplied by the emissive map,
   // so only the windows (bright spots in the map) glow — the rest of the hull
   // stays dark. Without the map the emissive would wash the whole hull.
   if (emissiveColor !== null) {
     material.emissive = new THREE.Color(emissiveColor)
     material.emissiveMap = textures.emissiveMap ?? null
-    material.emissiveIntensity = 1.0
+    material.emissiveIntensity = emissiveIntensity ?? 1.0
   }
   return material
 }

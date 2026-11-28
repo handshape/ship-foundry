@@ -31,6 +31,6 @@ registerHarness({
   title: 'Hull',
   description: 'Tune hull geometry. The preview regenerates live from the working config.',
   build(controlsEl, api) {
-    controlsEl.appendChild(paramControls(HULL_SCHEMA, api.getConfig().hull, { onPatch: (p) => api.patchConfig(p) }))
+    controlsEl.appendChild(paramControls(HULL_SCHEMA, api.getConfig().hull, { onPatch: (p) => api.patchConfig({ hull: p }) }))
   },
 })

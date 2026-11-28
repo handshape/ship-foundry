@@ -10,6 +10,8 @@ import { createRng } from '../core/generator/rng.js'
 import { normalizeConfig, randomAestheticId, randomPalette } from '../core/generator/config.js'
 import { paramControls } from '../harness/controls.js'
 import { HULL_ARCHETYPES, HULL_SECTIONS } from '../core/generator/hull.js'
+import { SECONDARY_LAYOUTS } from '../core/generator/secondary.js'
+import { SURFACE_ROLES } from '../core/textures/roles.js'
 import {
   BRIDGE_STYLES,
   COMMAND_SPIKE_STYLES,
@@ -64,6 +66,39 @@ const HULL_CONTROLS = [
   { key: 'skinRipple', label: 'Skin ripple', type: 'slider', min: 2, max: 8, step: 1, int: true },
   { key: 'lobeCount', label: 'Lobes (cluster)', type: 'slider', min: 2, max: 5, step: 1, int: true },
   { key: 'lobeSize', label: 'Lobe size', type: 'slider', min: 0.15, max: 0.6, step: 0.01 },
+  // Surface role: the primary hull's material identity (see core/textures/roles.js).
+  { key: 'surfaceRole', label: 'Surface role', type: 'select', options: SURFACE_ROLES },
+]
+
+// The secondary-hull group: the option controls for the layered mini-hulls.
+// `enabled` is the group's master toggle (rendered as the collapsible header,
+// mirroring the module collapsibles); the keys here are shown when it's on.
+const SECONDARY_CONTROLS = [
+  { key: 'count', label: 'Count (0–4)', type: 'number', min: 0, max: 4, step: 1, int: true },
+  { key: 'layout', label: 'Layout', type: 'select', options: SECONDARY_LAYOUTS },
+  { key: 'archetypeMode', label: 'Archetype mode', type: 'select', options: ['inherit', 'mixed'] },
+  { key: 'scale', label: 'Scale', type: 'slider', min: 0.25, max: 1, step: 0.01 },
+  { key: 'surfaceRole', label: 'Surface role', type: 'select', options: SURFACE_ROLES },
+  { key: 'textureMode', label: 'Texture mode', type: 'select', options: ['inherit', 'variant'] },
+]
+
+// The shell group: the option controls for the outer fairing. `enabled` is the
+// group's master toggle (rendered as the collapsible header, mirroring the
+// secondary/module collapsibles); the keys here are shown when it's on.
+const SHELL_CONTROLS = [
+  { key: 'type', label: 'Type', type: 'select', options: ['fairing', 'plate'] },
+  { key: 'offset', label: 'Offset (fraction of girth)', type: 'slider', min: 0, max: 0.5, step: 0.01 },
+  { key: 'smoothness', label: 'Smoothness', type: 'slider', min: 0, max: 1, step: 0.01 },
+  { key: 'surfaceRole', label: 'Surface role', type: 'select', options: SURFACE_ROLES },
+  {
+    key: 'symmetry',
+    label: 'Mirror symmetry',
+    type: 'select',
+    options: [
+      { label: 'Port / starboard (YZ)', value: 'yz' },
+      { label: 'Top / bottom (XZ)', value: 'xz' },
+    ],
+  },
 ]
 
 // The texture group: the 4-color palette first (color inputs), then the
@@ -356,6 +391,37 @@ export function mainView() {
     hullGroup.append(sectionHeader('Hull'), paramControls(HULL_CONTROLS, cfg.hull, { onPatch: (p) => debouncedPatch({ hull: p }) }))
     controlsEl.appendChild(hullGroup)
 
+    // Secondary hulls group: a master enable toggle + the option controls
+    // (collapsed when disabled), mirroring the module collapsibles.
+    const secGroup = document.createElement('div')
+    secGroup.className = 'space-y-3'
+    secGroup.appendChild(sectionHeader('Secondary hulls'))
+    const secBox = document.createElement('div')
+    secBox.className = 'rounded-lg border border-base-300 p-3 space-y-3'
+    const secHeader = document.createElement('div')
+    secHeader.className = 'flex items-center justify-between gap-2 mb-1'
+    const secEnabledLabel = document.createElement('span')
+    secEnabledLabel.className = 'label-text text-sm font-medium'
+    secEnabledLabel.textContent = 'Enabled'
+    const secEnabledInput = document.createElement('input')
+    secEnabledInput.type = 'checkbox'
+    secEnabledInput.className = 'toggle toggle-primary toggle-sm'
+    secEnabledInput.checked = !!cfg.secondary.enabled
+    secEnabledInput.addEventListener('change', () => {
+      debouncedPatch({ secondary: { enabled: secEnabledInput.checked } })
+    })
+    secHeader.append(secEnabledLabel, secEnabledInput)
+    secBox.appendChild(secHeader)
+    const secOptions = document.createElement('div')
+    secOptions.className = 'space-y-3'
+    if (!cfg.secondary.enabled) secOptions.classList.add('hidden')
+    secOptions.appendChild(
+      paramControls(SECONDARY_CONTROLS, cfg.secondary, { onPatch: (p) => debouncedPatch({ secondary: p }) }),
+    )
+    secBox.appendChild(secOptions)
+    secGroup.appendChild(secBox)
+    controlsEl.appendChild(secGroup)
+
     // Modules group: density + per-module collapsibles.
     const modGroup = document.createElement('div')
     modGroup.className = 'space-y-3'
@@ -419,6 +485,37 @@ export function mainView() {
       modGroup.appendChild(group)
     }
     controlsEl.appendChild(modGroup)
+
+    // Shell group: a master enable toggle + the option controls (collapsed when
+    // disabled), mirroring the secondary/module collapsibles.
+    const shGroup = document.createElement('div')
+    shGroup.className = 'space-y-3'
+    shGroup.appendChild(sectionHeader('Shell'))
+    const shBox = document.createElement('div')
+    shBox.className = 'rounded-lg border border-base-300 p-3 space-y-3'
+    const shHeader = document.createElement('div')
+    shHeader.className = 'flex items-center justify-between gap-2 mb-1'
+    const shEnabledLabel = document.createElement('span')
+    shEnabledLabel.className = 'label-text text-sm font-medium'
+    shEnabledLabel.textContent = 'Enabled'
+    const shEnabledInput = document.createElement('input')
+    shEnabledInput.type = 'checkbox'
+    shEnabledInput.className = 'toggle toggle-primary toggle-sm'
+    shEnabledInput.checked = !!cfg.shell.enabled
+    shEnabledInput.addEventListener('change', () => {
+      debouncedPatch({ shell: { enabled: shEnabledInput.checked } })
+    })
+    shHeader.append(shEnabledLabel, shEnabledInput)
+    shBox.appendChild(shHeader)
+    const shOptions = document.createElement('div')
+    shOptions.className = 'space-y-3'
+    if (!cfg.shell.enabled) shOptions.classList.add('hidden')
+    shOptions.appendChild(
+      paramControls(SHELL_CONTROLS, cfg.shell, { onPatch: (p) => debouncedPatch({ shell: p }) }),
+    )
+    shBox.appendChild(shOptions)
+    shGroup.appendChild(shBox)
+    controlsEl.appendChild(shGroup)
 
     // Texture group (palette + layer toggles), flattened for paramControls.
     const texGroup = document.createElement('div')

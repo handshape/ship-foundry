@@ -123,6 +123,21 @@ const AESTHETIC_DEFS = {
         emblem: M({ enabled: B(0.4), style: C(['roundel', 'bar', 'none']) }),
         size: 512,
       },
+      secondary: {
+        enabled: B(0.7),
+        count: C([1, 1, 2]),
+        layout: C(['dorsal', 'aft', 'stacked']),
+        archetypeMode: 'mixed',
+        scale: N(0.4, 0.7),
+        surfaceRole: C(['plating', 'armor']),
+      },
+      shell: {
+        enabled: B(0.25),
+        type: 'plate',
+        offset: N(0.05, 0.2),
+        smoothness: N(0.2, 0.5),
+        surfaceRole: 'armor',
+      },
     },
   },
 
@@ -170,6 +185,21 @@ const AESTHETIC_DEFS = {
         stripes: M({ enabled: B(0.3), count: C([1, 2]), width: N(0.03, 0.08) }),
         emblem: M({ enabled: B(0.3), style: C(['none', 'roundel']) }),
         size: 512,
+      },
+      secondary: {
+        enabled: B(0.35),
+        count: C([1]),
+        layout: C(['dorsal', 'flank']),
+        archetypeMode: 'inherit',
+        scale: N(0.35, 0.6),
+        surfaceRole: 'plating',
+      },
+      shell: {
+        enabled: B(0.6),
+        type: 'fairing',
+        offset: N(0.05, 0.2),
+        smoothness: N(0.5, 0.9),
+        surfaceRole: 'fairing',
       },
     },
   },
@@ -220,6 +250,21 @@ const AESTHETIC_DEFS = {
         organic: M({ enabled: true, style: C(['voronoi', 'veins', 'scales']) }),
         size: 512,
       },
+      secondary: {
+        enabled: B(0.6),
+        count: C([1, 2, 3]),
+        layout: C(['mixed', 'flank']),
+        archetypeMode: 'mixed',
+        scale: N(0.3, 0.6),
+        surfaceRole: 'organic',
+      },
+      shell: {
+        enabled: B(0.4),
+        type: 'fairing',
+        offset: N(0.1, 0.3),
+        smoothness: N(0.6, 1),
+        surfaceRole: 'organic',
+      },
     },
   },
 
@@ -266,6 +311,21 @@ const AESTHETIC_DEFS = {
         stripes: M({ enabled: true, count: C([2, 3, 4]), width: N(0.1, 0.3) }),
         emblem: M({ enabled: B(0.6), style: C(['roundel', 'star', 'chevron']) }),
         size: 512,
+      },
+      secondary: {
+        enabled: B(0.5),
+        count: C([1, 2]),
+        layout: C(['dorsal', 'aft']),
+        archetypeMode: 'inherit',
+        scale: N(0.4, 0.8),
+        surfaceRole: 'plating',
+      },
+      shell: {
+        enabled: B(0.3),
+        type: 'plate',
+        offset: N(0.05, 0.2),
+        smoothness: N(0.2, 0.5),
+        surfaceRole: 'plating',
       },
     },
   },
@@ -315,6 +375,21 @@ const AESTHETIC_DEFS = {
         emblem: M({ enabled: B(0.5), style: C(['star', 'chevron', 'roundel']) }),
         size: 512,
       },
+      secondary: {
+        enabled: B(0.8),
+        count: C([2, 3, 4]),
+        layout: C(['mixed', 'stacked', 'dorsal']),
+        archetypeMode: 'mixed',
+        scale: N(0.4, 0.8),
+        surfaceRole: C(['armor', 'plating']),
+      },
+      shell: {
+        enabled: B(0.15),
+        type: 'plate',
+        offset: N(0.05, 0.2),
+        smoothness: N(0.2, 0.5),
+        surfaceRole: 'armor',
+      },
     },
   },
 
@@ -363,6 +438,21 @@ const AESTHETIC_DEFS = {
         emblem: M({ enabled: false, style: 'none' }),
         size: 512,
       },
+      secondary: {
+        enabled: B(0.15),
+        count: C([1]),
+        layout: 'dorsal',
+        archetypeMode: 'inherit',
+        scale: N(0.3, 0.5),
+        surfaceRole: 'porcelain',
+      },
+      shell: {
+        enabled: B(0.5),
+        type: 'fairing',
+        offset: N(0.05, 0.2),
+        smoothness: N(0.5, 0.9),
+        surfaceRole: 'porcelain',
+      },
     },
   },
 
@@ -410,6 +500,21 @@ const AESTHETIC_DEFS = {
         emblem: M({ enabled: B(0.4), style: C(['bar', 'none']) }),
         size: 512,
       },
+      secondary: {
+        enabled: B(0.7),
+        count: C([1, 2, 3]),
+        layout: C(['aft', 'stacked', 'flank']),
+        archetypeMode: 'mixed',
+        scale: N(0.4, 0.8),
+        surfaceRole: 'plating',
+      },
+      shell: {
+        enabled: B(0.2),
+        type: 'plate',
+        offset: N(0.05, 0.2),
+        smoothness: N(0.2, 0.5),
+        surfaceRole: 'plating',
+      },
     },
   },
 
@@ -456,6 +561,21 @@ const AESTHETIC_DEFS = {
         emblem: M({ enabled: B(0.5), style: C(['none', 'roundel', 'bar']) }),
         size: 512,
       },
+      secondary: {
+        enabled: B(0.4),
+        count: C([0, 1, 2]),
+        layout: 'mixed',
+        archetypeMode: 'mixed',
+        scale: N(0.35, 0.7),
+        surfaceRole: 'plating',
+      },
+      shell: {
+        enabled: B(0.3),
+        type: C(['fairing', 'plate']),
+        offset: N(0.05, 0.2),
+        smoothness: N(0.3, 0.7),
+        surfaceRole: 'fairing',
+      },
     },
   },
 }
@@ -477,8 +597,12 @@ export function applyAesthetic(id, config, rng) {
   const base = config && typeof config === 'object' ? config : {}
   const resolved = resolveRange(a.params, rng)
   const out = {}
-  for (const section of ['hull', 'modules', 'texture']) {
-    out[section] = { ...(base[section] && typeof base[section] === 'object' ? base[section] : {}), ...resolved[section] }
+  // Iterate the sections the aesthetic DEFINES (hull / modules / texture, plus
+  // `secondary` now). Key order in a.params controls the rng draw stream, so the
+  // pre-existing hull/modules/texture draws are unchanged; `secondary` (added
+  // last) appends new draws to the stream.
+  for (const [section, resolvedSection] of Object.entries(resolved)) {
+    out[section] = { ...(base[section] && typeof base[section] === 'object' ? base[section] : {}), ...resolvedSection }
   }
   return { ...base, ...out, aesthetic: id }
 }

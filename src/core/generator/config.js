@@ -39,6 +39,8 @@ import {
   HULL_FEATURE_POSITIONS,
 } from './modules.js'
 import { listAesthetics } from '../aesthetics/index.js'
+import { SURFACE_ROLES } from '../textures/roles.js'
+import { SECONDARY_LAYOUTS } from './secondary.js'
 
 // --- shared constants --------------------------------------------------------
 // Default 4-slot palette [base, secondary, accent, glow]. The single source of
@@ -92,6 +94,9 @@ export const SHIP_CONFIG_SCHEMA = {
       skinRipple: num(2, 8, 4, true),
       lobeCount: numW(2, 5, 3, true, [2, 3, 3, 4, 5]),
       lobeSize: num(0.15, 0.6, 0.35),
+      // Surface role: the material identity for the primary hull layer (see
+      // core/textures/roles.js). 'full' is the default (today's behavior).
+      surfaceRole: choice(SURFACE_ROLES, 'full'),
     },
   },
 
@@ -270,6 +275,45 @@ export const SHIP_CONFIG_SCHEMA = {
         children: { enabled: flag(true), density: num(0, 1, 0.4) },
       },
       size: num(64, 2048, DEFAULT_TEXTURE_SIZE, true),
+      // Texture size for per-role variant sets (secondary hulls / shell). The
+      // primary hull uses `size`; role variants use this (smaller by default).
+      variantSize: num(128, 512, 256, true),
+    },
+  },
+
+  // Secondary hulls (layered hull system): 0..N real mini-hulls seated on the
+  // primary hull's surface. Off by default (a no-op for existing ships). Inserted
+  // AFTER `texture` so `randomFromSchema`'s draw order is unchanged for every
+  // pre-existing field at a given seed.
+  secondary: {
+    type: 'object',
+    children: {
+      enabled: flag(false),
+      count: numW(0, 4, 0, true, [0, 0, 1, 1, 2, 3]),
+      layout: choice(SECONDARY_LAYOUTS, 'mixed'),
+      archetypeMode: choice(['inherit', 'mixed'], 'mixed'),
+      scale: num(0.25, 1.0, 0.55),
+      surfaceRole: choice(SURFACE_ROLES, 'plating'),
+      textureMode: choice(['inherit', 'variant'], 'variant'),
+    },
+  },
+
+  // Shell (layered hull system): an optional outer fairing wrapping the hulls.
+  // Off by default (a no-op for existing ships). Inserted AFTER `secondary` so
+  // `randomFromSchema`'s draw order is unchanged for every pre-existing field.
+  shell: {
+    type: 'object',
+    children: {
+      enabled: flag(false),
+      type: choice(['fairing', 'plate'], 'fairing'),
+      offset: num(0, 0.5, 0.15),
+      smoothness: num(0, 1, 0.65),
+      surfaceRole: choice(SURFACE_ROLES, 'fairing'),
+      // Which plane the fairing is mirror-symmetric across. 'yz' = the YZ plane
+      // (x -> -x, the ship's port/starboard mirror, the default); 'xz' = the XZ
+      // plane (y -> -y, a top/bottom mirror). Appended last so the randomizer's
+      // draw order for the pre-existing shell fields is unchanged.
+      symmetry: choice(['yz', 'xz'], 'yz'),
     },
   },
 }

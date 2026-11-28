@@ -1,9 +1,19 @@
 import * as THREE from 'three'
 import { normalizeConfig, randomFromSchema } from './config.js'
 import { createRng } from './rng.js'
-import { generateHull, SKIN_ARCHETYPES } from './hull.js'
+import { generateHull, SKIN_ARCHETYPES, groupEnvelope } from './hull.js'
+import { generateSecondary } from './secondary.js'
+import { generateShell } from './shell.js'
 import { generateModules } from './modules.js'
 import { generateTextures, createShipMaterial } from '../textures/index.js'
+import {
+  SURFACE_ROLES,
+  SURFACE_ROLE_DEFS,
+  resolveRoleTexture,
+  roleMaterialOptions,
+  ROLE_VARIANT_SALT,
+  ROLE_INSTANCE_SALT,
+} from '../textures/roles.js'
 
 // TOP-LEVEL SHIP GENERATOR — the deterministic spine (SP-02).
 //
@@ -36,25 +46,100 @@ export function generateShip(config = {}, seed) {
   // derive their seeded wobble/meander/lobes; non-skin archetypes ignore it.
   const hull = generateHull(cfg.hull, { seed: effectiveSeed })
 
-  // Procedural surface maps -> PBR materials. Two materials are created:
-  //   - hullMaterial:   includes the emissive map (windows glow) — hull only.
-  //   - moduleMaterial: no emissive map — nacelles, bridges, weapons, etc.
-  // Both share the same texture maps (albedo, roughness, metalness, normal, AO)
-  // so the surface detail is identical; only the emissive differs.
-  const textures = generateTextures({ ...cfg.texture, color: cfg.texture.palette?.[0], seed: effectiveSeed })
+  // Procedural surface maps -> PBR materials, per SURFACE ROLE. `setFor(role,
+  // idx)` returns a memoized { maps, hullMat } set for a (role, instance index):
+  //   - The primary hull's `full` role reproduces today's EXACT generateTextures
+  //     call (base texture params + the bare effectiveSeed) so the no-op default
+  //     is byte-identical to before the layered system landed.
+  //   - Every other (role, idx) uses a role-resolved texture set (the role's
+  //     feature overrides + `variantSize`) on a SALTED variant seed, so layers
+  //     with the same role but different instances get distinct-but-family
+  //     detail. Phase B/C reuse this for secondary-hull and shell roles.
+  // Two materials come from the primary set: hullMaterial (emissive map on) and
+  // moduleMaterial (emissive map off), sharing the primary's maps.
   const glowColor = cfg.texture.palette?.[3] ?? null
-  const hullMaterial = createShipMaterial(textures, { emissive: glowColor })
-  const moduleMaterial = createShipMaterial(textures, { emissive: null })
+  const setCache = new Map()
+  function setFor(role, idx) {
+    const key = `${role}:${idx}`
+    if (setCache.has(key)) return setCache.get(key)
+    const def = SURFACE_ROLE_DEFS[role] ?? SURFACE_ROLE_DEFS.full
+    const isPrimaryFull = role === 'full' && idx === 0 && cfg.hull.surfaceRole === 'full'
+    const base = { ...cfg.texture, color: cfg.texture.palette?.[0] }
+    const params = isPrimaryFull
+      ? { ...base, seed: effectiveSeed } // EXACTLY today's call
+      : {
+          ...resolveRoleTexture(base, def, idx === 0 && role === 'full' ? cfg.texture.size : cfg.texture.variantSize),
+          seed: (effectiveSeed + ROLE_VARIANT_SALT + SURFACE_ROLES.indexOf(role) * 104729 + idx * ROLE_INSTANCE_SALT) >>> 0,
+        }
+    const maps = generateTextures(params)
+    const hullMat = createShipMaterial(maps, { emissive: glowColor, ...roleMaterialOptions(def, cfg.texture.palette) })
+    const entry = { maps, hullMat }
+    setCache.set(key, entry)
+    return entry
+  }
+  const primarySet = setFor(cfg.hull.surfaceRole ?? 'full', 0)
+  const hullMaterial = primarySet.hullMat
+  const moduleMaterial = createShipMaterial(primarySet.maps, { emissive: null })
 
-  // Modules in hull-local space, using the windowless material. The hull group
-  // is passed so the fit guard can query the hull's real surface (not the
-  // envelope) and seat every module base on it; the hull base colour is passed
-  // so each module type gets a mildly varied tone (same family, subtle
-  // hue/sat/brightness). Backward compatible: if a caller omits them, the
-  // guard falls back to anchor/envelope estimates.
-  const moduleGroup = generateModules(cfg.modules, hull.info, {
+  // Secondary hulls (layered system): real mini-hulls seated on the primary's
+  // surface. Off by default -> empty (a no-op for existing ships). Each mini
+  // inherits the primary's shape params (cfg.hull) so the set reads as one family.
+  const secondary = generateSecondary(cfg.secondary, hull.info, cfg.hull, hull.group, {
+    seed: effectiveSeed,
+  })
+
+  // Module placement target: the COMBINED hull group (primary + secondaries) when
+  // secondaries exist, so superstructure seats against the full composition. A
+  // twin primary keeps its own info/group — the twin surfaceRadiusAt derives tube
+  // geometry from hullInfo.beam, which a combined beam would break (secondaries
+  // still render; they just don't host module placement).
+  let targetInfo = hull.info
+  let targetGroup = null
+  if (secondary.groups.length && hull.info.archetype !== 'twin') {
+    const combined = new THREE.Group()
+    combined.add(hull.group, ...secondary.groups)
+    combined.updateWorldMatrix(true, true)
+    const env = groupEnvelope(combined, {
+      length: hull.info.length,
+      beam: hull.info.beam,
+      height: hull.info.height,
+    })
+    targetInfo = {
+      length: env.foreZ - env.aftZ,
+      beam: env.starX - env.portX,
+      height: env.topY - env.bottomY,
+      noseZ: env.foreZ,
+      sternZ: env.aftZ,
+      archetype: hull.info.archetype,
+      body: 'combined',
+      freeform: hull.info.freeform,
+      anchors: env.anchors,
+    }
+    targetGroup = combined
+  }
+
+  // Shell (layered system): an optional outer fairing wrapping the combined
+  // composition. Off by default -> null (a no-op for existing ships). It is built
+  // from the combined envelope BEFORE the modules so superstructure can seat on
+  // the shell surface (towers rise off the fairing).
+  const shell = generateShell(cfg.shell, { hullGroup: targetGroup ?? hull.group, info: targetInfo })
+
+  // Module placement target: the SHELL surface when it is on (modules seat on the
+  // fairing), else the combined hulls (or the primary when there are no
+  // secondaries). The shell's dense tessellation fills every z-bin, so the fit
+  // guard's surface query is well-populated.
+  const seatInfo = shell ? shell.info : targetInfo
+  const seatGroup = shell ? shell.group : (targetGroup ?? hull.group)
+
+  // Modules in hull-local space, using the windowless material. The seat group
+  // (shell, or the combined hulls, or the primary) is passed so the fit guard can
+  // query the real surface and seat every module base on it; the hull base colour
+  // is passed so each module type gets a mildly varied tone (same family, subtle
+  // hue/sat/brightness). Backward compatible: if a caller omits them, the guard
+  // falls back to anchor/envelope estimates.
+  const moduleGroup = generateModules(cfg.modules, seatInfo, {
     material: moduleMaterial,
-    hullGroup: hull.group,
+    hullGroup: seatGroup,
     color: cfg.texture.palette?.[0] ?? null,
     glowColor,
     accent: cfg.texture.palette?.[2] ?? null,
@@ -69,16 +154,66 @@ export function generateShip(config = {}, seed) {
   })
   hull.group.name = 'hull'
 
+  // Assign each secondary wrapper its material. `inherit` reuses the primary's
+  // maps with a material-only variant (zero extra texture generation); `variant`
+  // uses the secondary role's own texture set (memoized per instance by setFor).
+  const secRole = cfg.secondary.surfaceRole
+  const inheritMat =
+    cfg.secondary.textureMode === 'inherit' && secondary.groups.length
+      ? createShipMaterial(primarySet.maps, {
+          emissive: glowColor,
+          metalness: 0.8,
+          normalScale: 0.7,
+          color: cfg.texture.palette?.[1] ?? '#5b6472',
+        })
+      : null
+  secondary.groups.forEach((g, i) => {
+    const mat = cfg.secondary.textureMode === 'inherit' ? inheritMat : setFor(secRole, i).hullMat
+    g.traverse((o) => {
+      if (o.isMesh) o.material = mat
+    })
+  })
+
+  // Shell material: the shell's surface role (memoized per-role set).
+  if (shell) {
+    const shellMat = setFor(cfg.shell.surfaceRole ?? 'fairing', 0).hullMat
+    shell.group.traverse((o) => {
+      if (o.isMesh) o.material = shellMat
+    })
+  }
+
   const group = new THREE.Group()
   group.name = 'ship'
   group.add(hull.group)
+  for (const g of secondary.groups) group.add(g)
+  if (shell) group.add(shell.group)
   group.add(moduleGroup)
+
+  // Re-center (layered system): when secondaries or a shell are present the
+  // composition's bbox center drifts off the origin, so shift the assembled ship
+  // so its visual center sits at the origin (a stable camera reframe). Never
+  // applied at the default (both off) -> no shift, no-op.
+  if (secondary.groups.length || shell) {
+    group.updateWorldMatrix(true, true)
+    const box = new THREE.Box3().setFromObject(group)
+    if (!box.isEmpty()) {
+      const center = box.getCenter(new THREE.Vector3())
+      group.position.sub(center)
+    }
+  }
 
   if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('debug')) {
     const m = cfg.modules
     const t = cfg.texture
     console.group(`[ship] seed=${cfg.seed} aesthetic=${cfg.aesthetic}`)
     console.log(`hull: ${cfg.hull.archetype} ${cfg.hull.length}x${cfg.hull.beam}x${cfg.hull.height} ${cfg.hull.crossSection}`)
+    const sc = cfg.secondary
+    console.log(`secondary: enabled=${sc.enabled} count=${sc.count} layout=${sc.layout} mode=${sc.archetypeMode} scale=${sc.scale} role=${sc.surfaceRole} tex=${sc.textureMode}`)
+    if (secondary.infos.length) {
+      console.log(`  secondaries: ${secondary.infos.map((inf, i) => `#${i}:${inf.archetype}`).join(' ')}`)
+    }
+    const sh = cfg.shell
+    console.log(`shell: enabled=${sh.enabled} type=${sh.type} offset=${sh.offset} smoothness=${sh.smoothness} role=${sh.surfaceRole}`)
     if (SKIN_ARCHETYPES.includes(cfg.hull.archetype)) {
       console.log(`  skin: wobble=${cfg.hull.skinWobble} ripple=${cfg.hull.skinRipple} lobes=${cfg.hull.lobeCount} lobeSize=${cfg.hull.lobeSize}`)
     }
@@ -119,12 +254,19 @@ export function randomConfig(seed = 0) {
   return normalizeConfig({ ...raw, seed })
 }
 
-// Dispose geometries/materials in a group (safe to call on shared materials).
+// Dispose geometries + materials + material texture maps in a group. Safe to
+// call on shared materials/maps (dispose is idempotent). Disposing the maps
+// (previously leaked) matters now that per-role sets multiply the texture count.
 export function disposeGroup(group) {
   group.traverse((o) => {
     o.geometry?.dispose?.()
     const m = o.material
-    if (Array.isArray(m)) m.forEach((mm) => mm.dispose())
-    else m?.dispose?.()
+    const mats = Array.isArray(m) ? m : m ? [m] : []
+    for (const mm of mats) {
+      for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap']) {
+        mm[k]?.dispose?.()
+      }
+      mm.dispose?.()
+    }
   })
 }

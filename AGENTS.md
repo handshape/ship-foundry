@@ -62,6 +62,8 @@ src/
       config.js           ShipConfig schema + normalize/validate/random/clone
       rng.js              createRng seeded PRNG (xorshift32)
       hull.js             generateHull (14 archetypes: 9 lofted/composite + 5 skin)
+      secondary.js        generateSecondary (0..N layered mini-hulls on the primary)
+      shell.js            generateShell (optional YZ/XZ mirror-symmetric fairing)
       nurbs.js            cubic B-spline (NURBS) curve/surface + tessellator
       modules.js          generateModules (superstructure)
       placeholder.js      static scaffold ship (compare mode)
@@ -69,6 +71,7 @@ src/
       index.js            AESTHETICS registry + applyAesthetic (8 languages)
     textures/
       index.js            generateTextures / createShipMaterial
+      roles.js            SURFACE_ROLES leaf (material identities; no imports)
   persistence/
     db.js                 IndexedDB wrapper (ships + presets stores) + migrations
     record.js             ShipRecord shape, shipStats, captureThumbnail
@@ -77,17 +80,36 @@ src/
     framework.js          registerHarness / runHarness / harnessIndexView
     controls.js           schema-driven DaisyUI controls (paramControls, ...)
     index.js              imports each harness (side-effect registration)
-    hull.js / modules.js / textures.js / aesthetics.js / export.js
+    hull.js / modules.js / secondary.js / shell.js / textures.js / aesthetics.js / export.js
 ```
 
 ## Key contracts
 
 - `generateShip(config, seed?) -> { group: THREE.Group, config }` — the
   deterministic spine in `src/core/generator/index.js`. Composition order:
-  `normalizeConfig` → `generateHull` → `generateTextures` → shared
-  `MeshStandardMaterial` → `generateModules` (hull-local, shared material) →
-  assemble +Z-forward Group. It is PURE: it renders the config it is given and
-  never re-resolves the aesthetic.
+  `normalizeConfig` → `generateHull` → per-**surface-role** texture/material sets
+  (memoized by `setFor(role, idx)`) → `generateSecondary` (0..N mini-hulls, off
+  by default) → combined-hull envelope (`groupEnvelope`) → `generateShell`
+  (optional fairing, off by default) → `generateModules` (seated on the shell
+  when it is on, else the combined/primary hull) → per-layer material assignment
+  → assemble +Z-forward Group → conditional re-center (only when secondaries or
+  the shell are present). It is PURE: it renders the config it is given and never
+  re-resolves the aesthetic. Off-by-default secondaries/shell/roles make this a
+  byte-identical no-op for existing ships.
+- `generateSecondary(secondaryParams, primaryInfo, primaryParams, primaryGroup,
+  { seed }) -> { groups, infos }` — builds 0..N mini-hulls (each a `generateHull`
+  with scaled params inheriting the primary's shape) seated on the primary's
+  surface (`makeSurfaceQuery`). Per-instance seeded rng; off by default.
+- `generateShell(shellParams, { hullGroup, info }) -> { group, info } | null` —
+  an outer fairing lofted from the wrapped group's origin-ray sector table
+  (NURBS `fairing` or faceted `plate`). The cage is MIRROR-SYMMETRIC across a
+  chosen plane (`shellParams.symmetry`): `'yz'` (default) mirrors across the YZ
+  plane (x → -x, the ship's port/starboard axis — the starboard half is sampled
+  from the silhouette and reflected to port), `'xz'` mirrors across the XZ plane
+  (y → -y). This keeps the fairing reading as part of the ship rather than a
+  separate 180°-rotational-symmetric object, while preserving the silhouette's
+  other-axis character (deck vs keel for `'yz'`). Consumes no rng. `null` when
+  disabled.
 - `generateHull(hullParams, { seed } = {}) -> { group: THREE.Group, info: HullInfo }` —
   `HullInfo = { length, beam, height, noseZ, sternZ, anchors, archetype, body, freeform? }`;
   `anchors = { top, bottom, port, starboard, fore, aft }` (hull-local vectors).
@@ -135,6 +157,35 @@ src/
 3. The route `#/harness/<id>`, the index card, the live preview, and the
    save-to-config path all come from the framework automatically.
 
+### Add a new *hull layer* (secondary-hull / shell-style)
+
+A hull layer is an extra hull-ish object composed into the ship by the spine
+(`generateSecondary`, `generateShell` are the current ones). The spine's
+`setFor` / `target` pattern is the plug-in point:
+
+1. **Builder** — `generate<Layer>(params, { hullGroup, info, seed }) ->
+   { group, info } | null` under `src/core/generator/`. Build it from the
+   wrapped group's geometry (the origin-ray sector-table primitive in
+   `shell.js` / `modules.js` `makeSurfaceQuery`), or as real mini-hulls via
+   `generateHull` + `makeSurfaceQuery` (the `secondary.js` pattern). Off by
+   default (`enabled: false`) and, where possible, consuming **no** rng so the
+   default ship is a no-op.
+2. **Schema** — add the layer's sub-object to `SHIP_CONFIG_SCHEMA` **after
+   `texture`** (schema key order drives `randomFromSchema`'s draw stream; new
+   draws must append, never shift existing ones).
+3. **Spine** — call the builder in `generateShip` (hull → secondary → shell →
+   modules), thread it into the module-placement `targetInfo`/`targetGroup`
+   (modules seat on the outermost present surface), assign its material via
+   `setFor(<its surfaceRole>, idx)`, add its group to the ship, and extend the
+   conditional re-center (`if (secondary.groups.length || shell)`).
+4. **Role (optional)** — give it a `surfaceRole` (see `textures/roles.js`);
+   `setFor` memoizes a per-`(role, idx)` texture set.
+5. **Aesthetic / harness / controls** — as with any aspect; keep the aesthetic
+   block **after** the previous layer's so rng draws append.
+6. **Verify** — build + lint green; the no-op default must stay byte-identical
+   (run the headless baseline dump, see Verification); a layer-enabled
+   config+seed must regenerate identically.
+
 ### Add a new hull archetype
 
 1. Add the id to `HULL_ARCHETYPES` in `src/core/generator/hull.js`.
@@ -181,7 +232,11 @@ Cross-file tuning values live in named constants so they stay in sync:
 | `NACELLE_COUNT_WEIGHTS` | `config.js` | `config.js` schema (aesthetics use the literal to avoid the circular import) |
 | `DEFAULT_TEXTURE_SIZE` | `config.js` | `config.js` schema, `textures/index.js` normalizer |
 | `TWIN_TUBE_OFFSET` / `TWIN_TUBE_BEAM` / `TWIN_TUBE_HEIGHT` / `TWIN_CROSSBEAM_W` / `TWIN_CROSSBEAM_H` / `TWIN_CROSSBEAM_L` | `hull.js` | `hull.js` (anchor + geometry), `modules.js` (weapon/nacelle placement) |
-| `SKIN_RINGS` / `SKIN_GIRTH` | `nurbs.js` | `hull.js` skin builders (tessellation density) |
+| `SKIN_RINGS` / `SKIN_GIRTH` | `nurbs.js` | `hull.js` skin builders (tessellation density), `shell.js` (fairing tessellation) |
+| `SKIN_CTRL_STATIONS` | `hull.js` | `hull.js` skin builders (control rings), `shell.js` (fairing cage stations) |
+| `ROLE_VARIANT_SALT` / `ROLE_INSTANCE_SALT` | `textures/roles.js` | `generator/index.js` spine (salted per-role / per-instance texture variant seeds) |
+| `SECONDARY_SEED_SALT` / `SEC_INSTANCE_SALT` / `SEC_LEN_CAP` | `generator/secondary.js` | `generator/secondary.js` (per-instance secondary streams + length cap) |
+| `SHELL_BINS` / `SHELL_SECTORS` | `generator/shell.js` | `generator/shell.js` (sector-table density; mirrors `modules.js` `NBINS`/`FREEFORM_SECTORS`) |
 
 Texture tuning constants (`ORGANIC_SEED_SALT`, `PANEL_SEED_SALT`,
 `GREEBLE_SEED_SALT`, `PANEL_BASE_CELLS`, `PANEL_CELL_SPAN`, `PANEL_JITTER`,
@@ -195,8 +250,14 @@ are local to `modules.js`.
 
 Nose-taper constants (`NOSE_TIP_RADIUS`, `NOSE_TIP_MIN`, `NOSE_TAPER_RINGS`,
 `STERN_TAPER_FACTOR`) and skin-builder constants (`SKIN_SEED_SALT`,
-`SKIN_CTRL_STATIONS`, `SLUG_MEANDER_MAX`, `SKIN_WOBBLE_MAX`, `LOBE_SEGMENTS`,
-`LOBE_RINGS`) are local to `hull.js`.
+`SLUG_MEANDER_MAX`, `SKIN_WOBBLE_MAX`, `LOBE_SEGMENTS`, `LOBE_RINGS`) are local
+to `hull.js`. `SKIN_CTRL_STATIONS` is exported from `hull.js` (also consumed by
+`shell.js` for the fairing cage's longitudinal resolution).
+
+Layered-hull constants: `ROLE_VARIANT_SALT` / `ROLE_INSTANCE_SALT` are local to
+`textures/roles.js`; `SECONDARY_SEED_SALT` / `SEC_INSTANCE_SALT` / `SEC_LEN_CAP`
+are local to `generator/secondary.js`; `SHELL_BINS` / `SHELL_SECTORS` (plus
+`SHELL_GIRTH` and the shell's own tip floor) are local to `generator/shell.js`.
 
 When adding a new tuning value that is used in 2+ places, extract it to a named
 constant. When a constant is shared across files, prefer defining it in the
@@ -212,6 +273,15 @@ module that owns the geometry (e.g. `hull.js`) to avoid circular-import TDZ.
   as this will trigger TDZ. The `DEFAULT_PALETTE` import in `textures/index.js`
   and `modules.js` is safe because those files are leaf modules (no cycle back
   to `config.js` through top-level evaluation).
+  `config.js → secondary.js → modules.js` is safe (same shape as the existing
+  `config ↔ modules` cycle: `secondary.js` uses its `modules.js` binding only in
+  function bodies, never at top level). `config.js → shell.js → hull.js` is
+  likewise safe. `textures/roles.js` is an import-free leaf consumed by BOTH
+  `config.js` (for the `SURFACE_ROLES` choice enum, at module top level in a
+  const initializer) and `textures/index.js` (for the role data + helpers) —
+  keeping it import-free is what makes that top-level use TDZ-safe (a direct
+  `config.js → textures/index.js` import would crash, since `textures/index.js`
+  reads `DEFAULT_PALETTE` from a partially-evaluated `config.js`).
 - The `numW` helper in `config.js` is like `num` but with a weighted `rand` array
   for the schema-driven randomizer (e.g. nacelle `count` weights use
   `NACELLE_COUNT_WEIGHTS`).
@@ -224,5 +294,17 @@ module that owns the geometry (e.g. `hull.js`) to avoid circular-import TDZ.
 - Aft nacelle engines are **embedded in the stern** (front face inside the hull,
   back face outside); pylon and waist nacelles are outboard. See
   `buildNacelle` in `src/core/generator/modules.js`.
+- **Freeform sector-table sentinel (pre-existing bug, fixed)**: the
+  `makeSurfaceQuery` freeform (skin / shell) sector table in `modules.js` stores
+  the *furthest* origin distance per (z-bin, angular sector), so its "empty"
+  sentinel is `-Infinity` and the population guard is `if (r > table[sec])`.
+  It was originally `fill(Infinity)`, under which `r > Infinity` is never true —
+  the table was never populated, `surfaceRadiusAt` fell back to
+  `0.1 × min(halfBeam, halfHeight)`, and every skin-hull module was buried at the
+  centreline instead of on the surface. Do not "simplify" the sentinel back to
+  `Infinity`; it is required for skin-hull module placement and for the shell's
+  module seating. (Consequence: existing skin-hull ships re-seat their modules on
+  the surface — an intentional, one-time output change, not a per-generation
+  nondeterminism.)
 - Do not commit changes unless the user explicitly asks.
 - Keep `npm run build` and `npm run lint` green after every change.
