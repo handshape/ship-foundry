@@ -63,7 +63,7 @@ src/
       rng.js              createRng seeded PRNG (xorshift32)
       hull.js             generateHull (14 archetypes: 9 lofted/composite + 5 skin)
       secondary.js        generateSecondary (0..N layered mini-hulls on the primary)
-      shell.js            generateShell (optional YZ/XZ mirror-symmetric fairing)
+      shell.js            generateShell (mirror-symmetric fairing: clamped tips + partial-envelopment Z/Y offset)
       nurbs.js            cubic B-spline (NURBS) curve/surface + tessellator
       modules.js          generateModules (superstructure)
       placeholder.js      static scaffold ship (compare mode)
@@ -100,7 +100,7 @@ src/
   { seed }) -> { groups, infos }` — builds 0..N mini-hulls (each a `generateHull`
   with scaled params inheriting the primary's shape) seated on the primary's
   surface (`makeSurfaceQuery`). Per-instance seeded rng; off by default.
-- `generateShell(shellParams, { hullGroup, info }) -> { group, info } | null` —
+- `generateShell(shellParams, { hullGroup, info, seed }) -> { group, info } | null` —
   an outer fairing lofted from the wrapped group's origin-ray sector table
   (NURBS `fairing` or faceted `plate`). The cage is MIRROR-SYMMETRIC across a
   chosen plane (`shellParams.symmetry`): `'yz'` (default) mirrors across the YZ
@@ -108,8 +108,16 @@ src/
   from the silhouette and reflected to port), `'xz'` mirrors across the XZ plane
   (y → -y). This keeps the fairing reading as part of the ship rather than a
   separate 180°-rotational-symmetric object, while preserving the silhouette's
-  other-axis character (deck vs keel for `'yz'`). Consumes no rng. `null` when
-  disabled.
+  other-axis character (deck vs keel for `'yz'`). The terminal rings are
+  **clamped** to a narrow tip (a power-eased radial taper over `TAPER_ZONE`
+  rings, each keeping its own z) so the clamped B-spline's tip blend stays
+  narrow — no wide, flat caps. The shell is **offset from the hulls** by a
+  seeded-random amount in Z (fore/aft) and Y (dorsal/keel), bounded by
+  `shellParams.zOffset` / `shellParams.yOffset` (fractions of the hull's length /
+  height), so it only PARTIALLY envelops them (the primary hull pokes out on the
+  opposite side); `0` = fully centred. The offset is drawn from a DEDICATED
+  seeded rng (`createRng(seed + SHELL_SEED_SALT)`), independent of the ship rng.
+  `null` when disabled.
 - `generateHull(hullParams, { seed } = {}) -> { group: THREE.Group, info: HullInfo }` —
   `HullInfo = { length, beam, height, noseZ, sternZ, anchors, archetype, body, freeform? }`;
   `anchors = { top, bottom, port, starboard, fore, aft }` (hull-local vectors).
@@ -237,6 +245,7 @@ Cross-file tuning values live in named constants so they stay in sync:
 | `ROLE_VARIANT_SALT` / `ROLE_INSTANCE_SALT` | `textures/roles.js` | `generator/index.js` spine (salted per-role / per-instance texture variant seeds) |
 | `SECONDARY_SEED_SALT` / `SEC_INSTANCE_SALT` / `SEC_LEN_CAP` | `generator/secondary.js` | `generator/secondary.js` (per-instance secondary streams + length cap) |
 | `SHELL_BINS` / `SHELL_SECTORS` | `generator/shell.js` | `generator/shell.js` (sector-table density; mirrors `modules.js` `NBINS`/`FREEFORM_SECTORS`) |
+| `SHELL_SEED_SALT` / `TAPER_EASE` | `generator/shell.js` | `generator/shell.js` (offset rng salt + clamp-taper ease; local) |
 
 Texture tuning constants (`ORGANIC_SEED_SALT`, `PANEL_SEED_SALT`,
 `GREEBLE_SEED_SALT`, `PANEL_BASE_CELLS`, `PANEL_CELL_SPAN`, `PANEL_JITTER`,
@@ -257,7 +266,8 @@ to `hull.js`. `SKIN_CTRL_STATIONS` is exported from `hull.js` (also consumed by
 Layered-hull constants: `ROLE_VARIANT_SALT` / `ROLE_INSTANCE_SALT` are local to
 `textures/roles.js`; `SECONDARY_SEED_SALT` / `SEC_INSTANCE_SALT` / `SEC_LEN_CAP`
 are local to `generator/secondary.js`; `SHELL_BINS` / `SHELL_SECTORS` (plus
-`SHELL_GIRTH` and the shell's own tip floor) are local to `generator/shell.js`.
+`SHELL_GIRTH`, `SHELL_SEED_SALT`, `TAPER_EASE`, and the shell's own tip floor)
+are local to `generator/shell.js`.
 
 When adding a new tuning value that is used in 2+ places, extract it to a named
 constant. When a constant is shared across files, prefer defining it in the

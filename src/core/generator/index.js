@@ -121,8 +121,14 @@ export function generateShip(config = {}, seed) {
   // Shell (layered system): an optional outer fairing wrapping the combined
   // composition. Off by default -> null (a no-op for existing ships). It is built
   // from the combined envelope BEFORE the modules so superstructure can seat on
-  // the shell surface (towers rise off the fairing).
-  const shell = generateShell(cfg.shell, { hullGroup: targetGroup ?? hull.group, info: targetInfo })
+  // the shell surface (towers rise off the fairing). The seed drives the shell's
+  // dedicated offset rng (the partial-envelopment Z/Y shift), independent of the
+  // ship rng.
+  const shell = generateShell(cfg.shell, {
+    hullGroup: targetGroup ?? hull.group,
+    info: targetInfo,
+    seed: effectiveSeed,
+  })
 
   // Module placement target: the SHELL surface when it is on (modules seat on the
   // fairing), else the combined hulls (or the primary when there are no
@@ -213,7 +219,7 @@ export function generateShip(config = {}, seed) {
       console.log(`  secondaries: ${secondary.infos.map((inf, i) => `#${i}:${inf.archetype}`).join(' ')}`)
     }
     const sh = cfg.shell
-    console.log(`shell: enabled=${sh.enabled} type=${sh.type} offset=${sh.offset} smoothness=${sh.smoothness} role=${sh.surfaceRole}`)
+    console.log(`shell: enabled=${sh.enabled} type=${sh.type} offset=${sh.offset} smoothness=${sh.smoothness} sym=${sh.symmetry} zOff=${sh.zOffset} yOff=${sh.yOffset} role=${sh.surfaceRole}`)
     if (SKIN_ARCHETYPES.includes(cfg.hull.archetype)) {
       console.log(`  skin: wobble=${cfg.hull.skinWobble} ripple=${cfg.hull.skinRipple} lobes=${cfg.hull.lobeCount} lobeSize=${cfg.hull.lobeSize}`)
     }

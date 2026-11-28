@@ -24,15 +24,30 @@
 //   - `plate`:   a faceted ring grid directly over the cage (indexed quads +
 //                flat fan caps) — the control cage IS the surface.
 //
-// Determinism: consumes NO rng (a pure function of the wrapped geometry +
-// params). The same config + seed always produces the identical shell.
+// Determinism: the only randomness is the partial-envelopment offset, drawn
+// from a DEDICATED seeded rng (createRng(seed + SHELL_SEED_SALT)) that is
+// independent of the ship rng. The same config + seed always produces the
+// identical shell (same offset, same taper, same geometry).
 //
-// Imports hull.js (groupEnvelope + SKIN_CTRL_STATIONS) and nurbs.js
-// (createSurface / tessellate + SKIN_RINGS / SKIN_GIRTH). Both are used only in
-// function bodies and this module imports NO config binding, so the
-// config.js -> shell.js -> hull.js chain is TDZ-safe.
+// The terminal rings are CLAMPED to a narrow tip: a power-eased radial taper
+// over TAPER_ZONE rings (each ring keeps its own z, so the taper has real
+// length) keeps the clamped B-spline's tip blend narrow — a plain linear ease
+// left a wide, flat cap wherever the wrapped hull's end radius was large.
+//
+// The shell is offset from the hulls by a seeded-random amount in Z (fore/aft)
+// and Y (dorsal/keel) — bounded by `zOffset` / `yOffset` (fractions of the
+// hull's length / height) — so it only PARTIALLY envelops them: the primary
+// hull pokes out on the opposite side (a layered, "mounted fairing" read).
+// 0 = fully centred (the old, fully-enveloping behaviour).
+//
+// Imports hull.js (groupEnvelope + SKIN_CTRL_STATIONS), nurbs.js
+// (createSurface / tessellate + SKIN_RINGS / SKIN_GIRTH), and rng.js
+// (createRng, a leaf). All are used only in function bodies and this module
+// imports NO config binding, so the config.js -> shell.js -> hull.js chain is
+// TDZ-safe.
 
 import * as THREE from 'three'
+import { createRng } from './rng.js'
 import { createSurface, tessellate, SKIN_RINGS, SKIN_GIRTH } from './nurbs.js'
 import { groupEnvelope, SKIN_CTRL_STATIONS } from './hull.js'
 
@@ -40,7 +55,16 @@ const SHELL_BINS = 200 // z-bins for the sector table (mirrors modules.js NBINS)
 const SHELL_SECTORS = 24 // angular sectors around the origin (mirrors FREEFORM_SECTORS)
 const SHELL_GIRTH = 32 // cage girth samples (>= sectors, sampled via radiusAt)
 const NOSE_TIP_MIN = 0.04 // tip floor so the terminal ring never degenerates (mirrors hull.js)
-const TAPER_ZONE = 4 // terminal control rings collapsed toward the tip
+const TAPER_ZONE = 4 // terminal control rings in the clamp zone
+// TAPER_EASE: the power exponent on the clamp taper's (k/n) term. >1 keeps the
+// terminal rings near the tip floor, so the clamped B-spline's tip blend (which
+// mixes the first ~3 control rings, weighted toward ring 1) stays narrow; a
+// linear ease (exponent 1) left a wide, flat cap on blunt hulls.
+const TAPER_EASE = 3
+// SHELL_SEED_SALT: the offset rng is seeded from (seed + salt), so the
+// partial-envelopment offset is independent of the module/secondary/skin rng
+// streams (mirrors SKIN_SEED_SALT / SECONDARY_SEED_SALT).
+const SHELL_SEED_SALT = 0x5348454c // 'SHLC'
 
 // Faceted ring grid directly over the cage (no NURBS smoothing): indexed quads
 // with wrap-around girth + flat fan caps, mirroring the hull UV convention
@@ -96,12 +120,14 @@ function buildPlateGeometry(cage, S, G) {
 
 // Build the shell wrapping `hullGroup` (the combined hull composition). Returns
 // `{ group, info }` (a freeform HullInfo) or `null` when disabled / no geometry.
-export function generateShell(params, { hullGroup, info } = {}) {
+export function generateShell(params, { hullGroup, info, seed = 0 } = {}) {
   if (!params?.enabled || !hullGroup) return null
   const offset = params.offset ?? 0.15
   const smoothness = params.smoothness ?? 0.65
   const type = params.type ?? 'fairing'
   const symmetry = params.symmetry ?? 'yz'
+  const zOffset = params.zOffset ?? 0.12
+  const yOffset = params.yOffset ?? 0.3
 
   const zMin = info.sternZ ?? -((info.length ?? 0) / 2)
   const zMax = info.noseZ ?? (info.length ?? 0) / 2
@@ -236,17 +262,43 @@ export function generateShell(params, { hullGroup, info } = {}) {
     }
     cage.push(row)
   }
+  // CLAMP the terminal rings to a narrow tip. A power-eased radial taper over
+  // TAPER_ZONE rings: each ring KEEPS ITS OWN z (no z-stacking), so the taper
+  // has real length (a smooth clamped nose) rather than a vertical wall + flat
+  // disc. The (k/n)^TAPER_EASE ease keeps the terminal rings near NOSE_TIP_MIN,
+  // so the clamped B-spline's tip blend (which mixes the first ~3 control rings,
+  // weighted toward ring 1) stays narrow even when the wrapped hull's end radius
+  // is large — the fix for the old wide, flat caps.
   for (const end of [0, S - 1]) {
-    const zEnd = cage[end][0].z
     const n = Math.min(TAPER_ZONE, S)
     for (let k = 0; k < n; k++) {
       const ringIdx = end === 0 ? k : S - 1 - k
-      const ease = 1 - k / n // 1.0 (terminal) -> ~0.5 (outermost)
-      const shrink = 1 + (NOSE_TIP_MIN - 1) * ease // terminal -> NOSE_TIP_MIN
+      const t = k / n // 0 (terminal) -> ~0.75 (outermost)
+      const shrink = NOSE_TIP_MIN + (1 - NOSE_TIP_MIN) * Math.pow(t, TAPER_EASE)
       for (const p of cage[ringIdx]) {
         p.x *= shrink
         p.y *= shrink
-        p.z = zEnd
+      }
+    }
+  }
+
+  // 3b. Partial-envelopment offset: a seeded-random shift in Z (fore/aft) and Y
+  // (dorsal/keel) so the shell only PARTIALLY wraps the hulls — the primary hull
+  // pokes out on the opposite side. `zOffset` / `yOffset` bound the shift as a
+  // fraction of the hull's length / height; the shell's own seeded rng (a fresh
+  // createRng, independent of the ship rng) picks the direction + magnitude, so
+  // the same config + seed reproduces the same offset. 0 = fully centred (the
+  // old, fully-enveloping behaviour). Applied to the cage (not the group) so the
+  // shell group stays at identity and the envelope + module seating see the
+  // offset geometry directly.
+  if (zOffset > 0 || yOffset > 0) {
+    const rng = createRng((seed + SHELL_SEED_SALT) >>> 0)
+    const dz = rng.range(-1, 1) * zOffset * (info.length ?? 0)
+    const dy = rng.range(-1, 1) * yOffset * (info.height ?? 0)
+    for (const row of cage) {
+      for (const p of row) {
+        p.y += dy
+        p.z += dz
       }
     }
   }

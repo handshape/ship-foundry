@@ -311,9 +311,16 @@ export const SHIP_CONFIG_SCHEMA = {
       surfaceRole: choice(SURFACE_ROLES, 'fairing'),
       // Which plane the fairing is mirror-symmetric across. 'yz' = the YZ plane
       // (x -> -x, the ship's port/starboard mirror, the default); 'xz' = the XZ
-      // plane (y -> -y, a top/bottom mirror). Appended last so the randomizer's
-      // draw order for the pre-existing shell fields is unchanged.
+      // plane (y -> -y, a top/bottom mirror).
       symmetry: choice(['yz', 'xz'], 'yz'),
+      // Partial-envelopment offset: the shell is shifted by a seeded-random
+      // amount in Z (fore/aft) and Y (dorsal/keel), bounded by these fractions
+      // of the hull's length / height, so it only PARTIALLY wraps the hulls (the
+      // primary hull pokes out on the opposite side). 0 = fully centred (the old,
+      // fully-enveloping behaviour). Appended last so the randomizer's draw order
+      // for the pre-existing shell fields is unchanged.
+      zOffset: num(0, 0.3, 0.12),
+      yOffset: num(0, 0.6, 0.3),
     },
   },
 }

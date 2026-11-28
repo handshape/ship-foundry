@@ -99,6 +99,8 @@ const SHELL_CONTROLS = [
       { label: 'Top / bottom (XZ)', value: 'xz' },
     ],
   },
+  { key: 'zOffset', label: 'Z exposure (fraction of length)', type: 'slider', min: 0, max: 0.3, step: 0.01 },
+  { key: 'yOffset', label: 'Y exposure (fraction of height)', type: 'slider', min: 0, max: 0.6, step: 0.01 },
 ]
 
 // The texture group: the 4-color palette first (color inputs), then the
