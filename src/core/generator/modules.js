@@ -41,7 +41,9 @@ const WEAPON_EMBED = 0.18
 // Minimum barrel length (×len). Guards against a zero-height (degenerate) barrel
 // cylinder when the length rolls to a recessed emitter. 0.02 is just a sliver —
 // the barrel reads as flush/recessed with only the tip visible.
-const BARREL_MIN_LENGTH_FRAC = 0.02
+// Exported (additive) so the wings layer can compose wing-local weapons from
+// the same part families (see wings.js).
+export const BARREL_MIN_LENGTH_FRAC = 0.02
 
 // Fit-guard embed: the floor + fraction used by bridge, commandSpike,
 // sensorMast, and antenna to keep modules from clipping through the hull.
@@ -180,8 +182,9 @@ export const TIP_STYLES = ['none', 'glow', 'dish', 'brake', 'suppressor', 'ring'
 // The open-assortment ranges a weapon is rolled from. `thickness`/`length` are
 // [lo, hi] multipliers (on R and len respectively); `length` can roll to a
 // recessed near-zero (a flush beam emitter, only the tip glows).
-const WEAPON_THICKNESS = [0.05, 0.13]
-const WEAPON_LENGTH = [0.05, 2.0]
+// Exported (additive) for the wings layer's wing-local weapon rolls.
+export const WEAPON_THICKNESS = [0.05, 0.13]
+export const WEAPON_LENGTH = [0.05, 2.0]
 // Narrow-barrel bias: a power exponent applied to the rng value before lerping
 // across the thickness range. >1 skews the result toward the LOW (narrow) end,
 // so most barrels come out thin and only occasionally a thicker one. 1.8 is a
@@ -189,13 +192,18 @@ const WEAPON_LENGTH = [0.05, 2.0]
 const THICKNESS_NARROW_BIAS = 1.8
 // Lerp across [lo, hi] with a narrow bias: the rng value is raised to the bias
 // power first, skewing the sample toward lo (narrow). Deterministic in the rng.
-function biasedThickness(lo, hi, r, bias = THICKNESS_NARROW_BIAS) {
+// Exported (additive, its narrow-bias default is baked in) so the wings layer
+// rolls wing-local weapon barrels with the same narrow-barrel character.
+export function biasedThickness(lo, hi, r, bias = THICKNESS_NARROW_BIAS) {
   return lo + (hi - lo) * Math.pow(r, bias)
 }
 // Roll a fresh weapon combination from ALL the modular parts: any mount, 1-3
 // barrels, any barrel family, any thickness/length, any tip. Deterministic in
 // the rng, so the same seed reproduces the same weapon.
-function rollWeaponSpec(rng) {
+// Exported (additive) so the wings layer can roll its OWN weapon specs from
+// its per-wing salted rng (an independent draw stream) while reusing the same
+// part families + re-roll rules, so wing guns read consistently.
+export function rollWeaponSpec(rng) {
   const pick = (arr) => arr[Math.floor(rng.next() * arr.length)]
   return {
     mount: pick(MOUNT_STYLES),
@@ -216,25 +224,27 @@ export const WEAPON_POSITIONS = ['top', 'chin', 'belly', 'nose']
 // Tips that carry an emissive accent (the rest are mat-only). Every glowing
 // part shares the ship's single glow material (ctx.glowMat, built from
 // palette[3] in generateModules) so a ship's lights read as one coherent
-// signature.
-const GLOW_TIPS = new Set(['glow', 'dish', 'suppressor', 'ring', 'rail', 'reflector'])
+// signature. Exported (additive) for the wings layer's tip re-roll rules.
+export const GLOW_TIPS = new Set(['glow', 'dish', 'suppressor', 'ring', 'rail', 'reflector'])
 // Return the shared glow material for tips that glow, else null (mat-only tips
-// have no emissive accent).
-function tipGlowMat(tip, sharedGlowMat) {
+// have no emissive accent). Exported (additive) for the wings layer.
+export function tipGlowMat(tip, sharedGlowMat) {
   return GLOW_TIPS.has(tip) ? sharedGlowMat : null
 }
 // Dish-like reflectors (a single concave bowl) don't read on a multi-barrel
 // mount — each barrel needs its own muzzle, and a shared dish/reflector would
 // straddle the barrels. Forbid these tips on weapons with more than one barrel.
-const SINGLE_BARREL_TIPS = new Set(['dish', 'reflector'])
+// Exported (additive) for the wings layer's wing-local weapon rolls.
+export const SINGLE_BARREL_TIPS = new Set(['dish', 'reflector'])
 // Barrel families with a RECTANGULAR cross-section (a box, not a round tube).
 // Tips that wrap the barrel's circumference (the round double-frustum brake)
-// don't fit these, so they're re-rolled on rectangular barrels.
-const RECT_BARRELS = new Set(['rail', 'boxed'])
+// don't fit these, so they're re-rolled on rectangular barrels. Exported
+// (additive) for the wings layer.
+export const RECT_BARRELS = new Set(['rail', 'boxed'])
 // Tips that only fit a ROUND barrel cross-section (re-rolled on rectangular
 // barrels). The brake's double-frustum is a round bicone that would float oddly
-// around a boxy barrel.
-const ROUND_ONLY_TIPS = new Set(['brake'])
+// around a boxy barrel. Exported (additive) for the wings layer.
+export const ROUND_ONLY_TIPS = new Set(['brake'])
 
 // Derive a glass tint from the ship's single emissive colour: a brightened
 // version for the glass body + a darker attenuation colour so glazing reads as
@@ -2720,7 +2730,9 @@ function buildWeapon(rng, ctx) {
 // MOUNT: the housing/blister the barrels emerge from. `br` is the thickest
 // barrel radius in the weapon; the housing is sized to enclose it so the breech
 // sits fully inside. Returns a THREE.Group with meshes at absolute coords.
-function buildMount(style, mat, base, br) {
+// Exported (additive) so the wings layer can compose wing-local weapon groups
+// from the same part families (buildWeapon itself is NOT restructured).
+export function buildMount(style, mat, base, br) {
   const { R, mountX, mountY, z, dirY } = base
   switch (style) {
     case 'hex': return buildMountHex(mat, { R, mountX, mountY, z, dirY }, br)
@@ -2735,7 +2747,8 @@ function buildMount(style, mat, base, br) {
 
 // BARREL: a gun tube along +Z. The breech (rear) is at (x, y, z); the barrel
 // extends forward (+Z) by `bl` with radius `br`. Returns a THREE.Group.
-function buildBarrel(style, mat, { x, y, z, br, bl, nameSuffix = '' }) {
+// Exported (additive) for the wings layer's wing-local weapon groups.
+export function buildBarrel(style, mat, { x, y, z, br, bl, nameSuffix = '' }) {
   switch (style) {
     case 'lance': return buildBarrelLance(mat, { x, y, z, br, bl, nameSuffix })
     case 'fat': return buildBarrelFat(mat, { x, y, z, br, bl, nameSuffix })
@@ -2751,8 +2764,8 @@ function buildBarrel(style, mat, { x, y, z, br, bl, nameSuffix = '' }) {
 // muzzle, z + bl); the 'rail' tip runs the full length of the barrel instead, so
 // it also receives the breech Z and the barrel length. `dirY` (+1/-1) is the
 // "away from the hull" direction, used by the rail tip to pick its side.
-// Returns a THREE.Group.
-function buildTip(style, mat, glowMat, { R, x, y, z, br, bl, dirY = 1 }) {
+// Returns a THREE.Group. Exported (additive) for the wings layer.
+export function buildTip(style, mat, glowMat, { R, x, y, z, br, bl, dirY = 1 }) {
   const muzzleZ = z + bl
   switch (style) {
     case 'glow': return buildTipGlow(glowMat, { x, y, z: muzzleZ, R, br })

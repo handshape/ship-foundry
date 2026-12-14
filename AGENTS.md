@@ -64,6 +64,7 @@ src/
       hull.js             generateHull (14 archetypes: 9 lofted/composite + 5 skin)
       secondary.js        generateSecondary (0..N layered mini-hulls on the primary)
       shell.js            generateShell (mirror-symmetric fairing: clamped tips + partial-envelopment Z/Y offset)
+      wings.js            generateWings (0..2 mirrored wing pairs: loft/skinned solids + tip/pod/weapon attachments)
       nurbs.js            cubic B-spline (NURBS) curve/surface + tessellator
       modules.js          generateModules (superstructure)
       placeholder.js      static scaffold ship (compare mode)
@@ -80,7 +81,7 @@ src/
     framework.js          registerHarness / runHarness / harnessIndexView
     controls.js           schema-driven DaisyUI controls (paramControls, ...)
     index.js              imports each harness (side-effect registration)
-    hull.js / modules.js / secondary.js / shell.js / textures.js / aesthetics.js / export.js
+    hull.js / modules.js / secondary.js / shell.js / wings.js / textures.js / aesthetics.js / export.js
 ```
 
 ## Key contracts
@@ -90,12 +91,14 @@ src/
   `normalizeConfig` → `generateHull` → per-**surface-role** texture/material sets
   (memoized by `setFor(role, idx)`) → `generateSecondary` (0..N mini-hulls, off
   by default) → combined-hull envelope (`groupEnvelope`) → `generateShell`
-  (optional fairing, off by default) → `generateModules` (seated on the shell
-  when it is on, else the combined/primary hull) → per-layer material assignment
-  → assemble +Z-forward Group → conditional re-center (only when secondaries or
-  the shell are present). It is PURE: it renders the config it is given and never
-  re-resolves the aesthetic. Off-by-default secondaries/shell/roles make this a
-  byte-identical no-op for existing ships.
+  (optional fairing, off by default) → `generateWings` (optional wing pairs, off
+  by default; seats on the combined hulls, NOT the shell) → `generateModules`
+  (seated on the shell when it is on, else the combined/primary hull) →
+  per-layer material assignment → assemble +Z-forward Group → conditional
+  re-center (only when secondaries, the shell, or wings are present). It is PURE:
+  it renders the config it is given and never re-resolves the aesthetic.
+  Off-by-default secondaries/shell/wings/roles make this a byte-identical no-op
+  for existing ships.
 - `generateSecondary(secondaryParams, primaryInfo, primaryParams, primaryGroup,
   { seed }) -> { groups, infos }` — builds 0..N mini-hulls (each a `generateHull`
   with scaled params inheriting the primary's shape) seated on the primary's
@@ -118,6 +121,23 @@ src/
   opposite side); `0` = fully centred. The offset is drawn from a DEDICATED
   seeded rng (`createRng(seed + SHELL_SEED_SALT)`), independent of the ship rng.
   `null` when disabled.
+- `generateWings(wingsParams, { hullGroup, info, seed, roleMaterial, glowColor,
+  accent }) -> { groups, infos }` — builds 0..2 mirror-symmetric wing pairs (each
+  a lofted `sharp` solid or a B-spline `skinned` skin with end-pinned cage rows,
+  swept/dihedral/curved/tapered) seated on the combined hulls' flanks via
+  `makeSurfaceQuery` (`maxSideAt(mountZ)` minus an embed depth — the root always
+  intersects solid hull). Attachments: wingtip fixtures (nacelle / weapon /
+  blister), mid-wing pods (cyl / ovoid / nacelle, under/over/both), and surface
+  guns composed from modules.js's ADDITIVE weapon part-family exports
+  (`rollWeaponSpec` / `buildMount` / `buildBarrel` / `buildTip` + the re-roll
+  sets), barrels always +Z. The builder assigns materials itself (solids ->
+  `roleMaterial`, attachments -> glow/accent materials built inline), so the
+  spine never traverses wing groups. The port wing is an exact YZ mirror of the
+  starboard geometry (x -> -x, winding reversed — no negative-scale mirror).
+  All randomness flows from a dedicated per-pair salted rng
+  (`createRng(seed + WING_SEED_SALT + pairIdx * WING_INSTANCE_SALT)`). Wings do
+  NOT become the module seat target (thin appendages, not a superstructure seat).
+  `{ groups: [], infos: [] }` (before any rng draw) when disabled.
 - `generateHull(hullParams, { seed } = {}) -> { group: THREE.Group, info: HullInfo }` —
   `HullInfo = { length, beam, height, noseZ, sternZ, anchors, archetype, body, freeform? }`;
   `anchors = { top, bottom, port, starboard, fore, aft }` (hull-local vectors).
@@ -182,10 +202,10 @@ A hull layer is an extra hull-ish object composed into the ship by the spine
    `texture`** (schema key order drives `randomFromSchema`'s draw stream; new
    draws must append, never shift existing ones).
 3. **Spine** — call the builder in `generateShip` (hull → secondary → shell →
-   modules), thread it into the module-placement `targetInfo`/`targetGroup`
+   wings → modules), thread it into the module-placement `targetInfo`/`targetGroup`
    (modules seat on the outermost present surface), assign its material via
    `setFor(<its surfaceRole>, idx)`, add its group to the ship, and extend the
-   conditional re-center (`if (secondary.groups.length || shell)`).
+   conditional re-center (`if (secondary.groups.length || shell || wings.groups.length)`).
 4. **Role (optional)** — give it a `surfaceRole` (see `textures/roles.js`);
    `setFor` memoizes a per-`(role, idx)` texture set.
 5. **Aesthetic / harness / controls** — as with any aspect; keep the aesthetic
@@ -246,6 +266,7 @@ Cross-file tuning values live in named constants so they stay in sync:
 | `SECONDARY_SEED_SALT` / `SEC_INSTANCE_SALT` / `SEC_LEN_CAP` | `generator/secondary.js` | `generator/secondary.js` (per-instance secondary streams + length cap) |
 | `SHELL_BINS` / `SHELL_SECTORS` | `generator/shell.js` | `generator/shell.js` (sector-table density; mirrors `modules.js` `NBINS`/`FREEFORM_SECTORS`) |
 | `SHELL_SEED_SALT` / `TAPER_EASE` | `generator/shell.js` | `generator/shell.js` (offset rng salt + clamp-taper ease; local) |
+| `WING_SEED_SALT` / `WING_INSTANCE_SALT` | `generator/wings.js` | `generator/wings.js` (per-pair attachment rng salts; local) |
 
 Texture tuning constants (`ORGANIC_SEED_SALT`, `PANEL_SEED_SALT`,
 `GREEBLE_SEED_SALT`, `PANEL_BASE_CELLS`, `PANEL_CELL_SPAN`, `PANEL_JITTER`,
@@ -267,7 +288,9 @@ Layered-hull constants: `ROLE_VARIANT_SALT` / `ROLE_INSTANCE_SALT` are local to
 `textures/roles.js`; `SECONDARY_SEED_SALT` / `SEC_INSTANCE_SALT` / `SEC_LEN_CAP`
 are local to `generator/secondary.js`; `SHELL_BINS` / `SHELL_SECTORS` (plus
 `SHELL_GIRTH`, `SHELL_SEED_SALT`, `TAPER_EASE`, and the shell's own tip floor)
-are local to `generator/shell.js`.
+are local to `generator/shell.js`; `WING_SEED_SALT` / `WING_INSTANCE_SALT` (plus
+the wing's section/tip-shape/embed tuning constants) are local to
+`generator/wings.js`.
 
 When adding a new tuning value that is used in 2+ places, extract it to a named
 constant. When a constant is shared across files, prefer defining it in the
@@ -286,7 +309,10 @@ module that owns the geometry (e.g. `hull.js`) to avoid circular-import TDZ.
   `config.js → secondary.js → modules.js` is safe (same shape as the existing
   `config ↔ modules` cycle: `secondary.js` uses its `modules.js` binding only in
   function bodies, never at top level). `config.js → shell.js → hull.js` is
-  likewise safe. `textures/roles.js` is an import-free leaf consumed by BOTH
+  likewise safe. `config.js → wings.js → modules.js` is likewise safe
+  (`wings.js` uses its `modules.js` bindings only in function bodies and imports
+  NO config binding at all — its accent/glow fallbacks are inline literals).
+  `textures/roles.js` is an import-free leaf consumed by BOTH
   `config.js` (for the `SURFACE_ROLES` choice enum, at module top level in a
   const initializer) and `textures/index.js` (for the role data + helpers) —
   keeping it import-free is what makes that top-level use TDZ-safe (a direct

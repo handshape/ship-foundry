@@ -323,6 +323,70 @@ export const SHIP_CONFIG_SCHEMA = {
       yOffset: num(0, 0.6, 0.3),
     },
   },
+
+  // Wings (layered hull system): 0-2 mirror-symmetric wing pairs mounted on the
+  // hull's flanks, each a lofted solid that can sweep, dihedral, curve, taper,
+  // and carry attachments (wingtip pods / mid-wing pods / surface weapons).
+  // Off by default (a no-op for existing ships). Inserted AFTER `shell` so
+  // `randomFromSchema`'s draw order is unchanged for every pre-existing field.
+  // The choice enums here are INLINE LITERALS (the shell.js pattern) — no new
+  // imports, so no config -> wings -> modules cycle and no TDZ risk.
+  wings: {
+    type: 'object',
+    children: {
+      enabled: flag(false),
+      // 1-2 wing pairs (2 = rare double-wing, X-wing style). Pairs share the
+      // shape; the per-pair rng varies attachments/jitter.
+      pairs: numW(1, 2, 1, true, [1, 1, 1, 2]),
+      // --- shape (fractions of the hull's length, except where noted) ---
+      // Outward reach, fraction of hull LENGTH.
+      span: num(0.15, 1.2, 0.55),
+      // Root chord, fraction of hull LENGTH.
+      rootChord: num(0.12, 0.8, 0.42),
+      // Tip chord, fraction of hull LENGTH (taper vs the root).
+      tipChord: num(0.02, 0.6, 0.22),
+      // Tip z-displacement vs the root, fraction of SPAN (+ = aft).
+      sweep: num(-0.6, 0.6, 0.18),
+      // Tip y-displacement vs the root, fraction of SPAN (+ = up).
+      dihedral: num(-0.5, 0.5, 0.0),
+      // Spanwise bend amount (quadratic/sine y bow), 0 = straight.
+      curvature: num(0, 1, 0.25),
+      // Section thickness, fraction of the local chord.
+      thickness: num(0.06, 0.5, 0.18),
+      // Tip reshaping: blunt / point (near-zero chord) / swept + clipped
+      // (angled trailing edge) / rounded (eased tip).
+      tipShape: choice(['blunt', 'point', 'swept', 'clipped', 'rounded'], 'blunt'),
+      // --- mount ---
+      // Root z along the hull, fraction of LENGTH (0 = midship).
+      mountZ: num(-0.4, 0.45, 0.0),
+      // Root y offset on the flank: level / dorsal (+height*0.25) /
+      // ventral (-height*0.25). The wing still extends primarily outward.
+      mountY: choice(['level', 'dorsal', 'ventral'], 'level'),
+      // --- surface treatment ---
+      // sharp = faceted hard-surface loft; skinned = smooth B-spline skin
+      // (with pod fillet collars).
+      surface: choice(['sharp', 'skinned'], 'sharp'),
+      surfaceRole: choice(SURFACE_ROLES, 'plating'),
+      // --- attachments ---
+      // Wingtip fixture: none / nacelle (engine pod) / weapon (tip pod +
+      // forward barrels) / blister (pod).
+      tip: choice(['none', 'nacelle', 'weapon', 'blister'], 'none'),
+      // Scale of the tip fixture (around a base derived from the tip's local
+      // chord/thickness, so a stubby wing gets a proportionally smaller pod).
+      tipSize: num(0.4, 1.6, 1),
+      // Mid-wing pod shape: none / cylindrical / ovoid / nacelle (elongated
+      // engine pod + exhaust, covering underslung/overslung nacelles).
+      pods: choice(['none', 'cyl', 'ovoid', 'nacelle'], 'none'),
+      // Which face the pods mount on: under / over / both (both mirrors each
+      // pod onto the opposite face).
+      podSide: choice(['under', 'over', 'both'], 'under'),
+      // Pods per wing (per face when podSide = 'both').
+      podCount: numW(1, 2, 1, true, [1, 1, 2]),
+      // Surface weapons: 0-N gun emplacements mounted directly on the wing's
+      // top face (deck-gun read), barrels +Z.
+      surfaceWeapons: numW(0, 3, 0, true, [0, 0, 1, 2]),
+    },
+  },
 }
 
 // --- helpers -----------------------------------------------------------------

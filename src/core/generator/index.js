@@ -4,6 +4,7 @@ import { createRng } from './rng.js'
 import { generateHull, SKIN_ARCHETYPES, groupEnvelope } from './hull.js'
 import { generateSecondary } from './secondary.js'
 import { generateShell } from './shell.js'
+import { generateWings } from './wings.js'
 import { generateModules } from './modules.js'
 import { generateTextures, createShipMaterial } from '../textures/index.js'
 import {
@@ -130,6 +131,26 @@ export function generateShip(config = {}, seed) {
     seed: effectiveSeed,
   })
 
+  // Wings (layered system): 0-2 mirror-symmetric wing pairs mounted on the
+  // hull's flanks. Off by default -> empty (a no-op for existing ships). The
+  // wings seat on the HULLS (the combined target, the same args the shell
+  // receives), NOT the shell — the root always has solid hull to embed into,
+  // and modules keep seating on the shell/hull as today (wings are thin
+  // appendages, not a module seat target). The role material is computed ONLY
+  // when enabled (a disabled wing never burns a texture set); one shared set
+  // (idx 0) for all wing solids. The builder assigns materials itself (the
+  // attachments carry their own glow/accent materials), so the spine never
+  // traverses wing groups for materials.
+  const wingRoleMat = cfg.wings.enabled ? setFor(cfg.wings.surfaceRole, 0).hullMat : null
+  const wings = generateWings(cfg.wings, {
+    hullGroup: targetGroup ?? hull.group,
+    info: targetInfo,
+    seed: effectiveSeed,
+    roleMaterial: wingRoleMat,
+    glowColor,
+    accent: cfg.texture.palette?.[2] ?? null,
+  })
+
   // Module placement target: the SHELL surface when it is on (modules seat on the
   // fairing), else the combined hulls (or the primary when there are no
   // secondaries). The shell's dense tessellation fills every z-bin, so the fit
@@ -193,13 +214,17 @@ export function generateShip(config = {}, seed) {
   group.add(hull.group)
   for (const g of secondary.groups) group.add(g)
   if (shell) group.add(shell.group)
+  // Wing groups: the builder already assigned every material (solids -> the
+  // role material, attachments -> their own glow/accent materials), so no
+  // spine traverse here.
+  for (const g of wings.groups) group.add(g)
   group.add(moduleGroup)
 
-  // Re-center (layered system): when secondaries or a shell are present the
-  // composition's bbox center drifts off the origin, so shift the assembled ship
-  // so its visual center sits at the origin (a stable camera reframe). Never
-  // applied at the default (both off) -> no shift, no-op.
-  if (secondary.groups.length || shell) {
+  // Re-center (layered system): when secondaries, a shell, or wings are present
+  // the composition's bbox center drifts off the origin, so shift the assembled
+  // ship so its visual center sits at the origin (a stable camera reframe).
+  // Never applied at the default (all off) -> no shift, no-op.
+  if (secondary.groups.length || shell || wings.groups.length) {
     group.updateWorldMatrix(true, true)
     const box = new THREE.Box3().setFromObject(group)
     if (!box.isEmpty()) {
@@ -220,6 +245,8 @@ export function generateShip(config = {}, seed) {
     }
     const sh = cfg.shell
     console.log(`shell: enabled=${sh.enabled} type=${sh.type} offset=${sh.offset} smoothness=${sh.smoothness} sym=${sh.symmetry} zOff=${sh.zOffset} yOff=${sh.yOffset} role=${sh.surfaceRole}`)
+    const wg = cfg.wings
+    console.log(`wings: enabled=${wg.enabled} pairs=${wg.pairs} span=${wg.span} chord=${wg.rootChord}->${wg.tipChord} sweep=${wg.sweep} dihedral=${wg.dihedral} curve=${wg.curvature} thick=${wg.thickness} tipShape=${wg.tipShape} mount=${wg.mountZ}/${wg.mountY} surface=${wg.surface} role=${wg.surfaceRole} tip=${wg.tip}(${wg.tipSize}) pods=${wg.pods}/${wg.podSide}/${wg.podCount} guns=${wg.surfaceWeapons}`)
     if (SKIN_ARCHETYPES.includes(cfg.hull.archetype)) {
       console.log(`  skin: wobble=${cfg.hull.skinWobble} ripple=${cfg.hull.skinRipple} lobes=${cfg.hull.lobeCount} lobeSize=${cfg.hull.lobeSize}`)
     }
