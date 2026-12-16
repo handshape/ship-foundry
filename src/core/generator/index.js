@@ -151,12 +151,40 @@ export function generateShip(config = {}, seed) {
     accent: cfg.texture.palette?.[2] ?? null,
   })
 
-  // Module placement target: the SHELL surface when it is on (modules seat on the
-  // fairing), else the combined hulls (or the primary when there are no
+  // Module placement target: when the shell is on, the UNION of the hulls and
+  // the shell — modules seat against whichever surface is outermost. The shell
+  // is offset from the hulls by design (partial envelopment), so the hull
+  // protrudes past the fairing on one side; seating against the shell ALONE
+  // buries modules in the protruding hull (measured: bridge cages 100% inside).
+  // The union is a TEMPORARY group: the final group.add() calls reparent its
+  // children out, so it never appears in the ship graph. Without a shell, the
+  // target is the combined hulls (or the primary when there are no
   // secondaries). The shell's dense tessellation fills every z-bin, so the fit
   // guard's surface query is well-populated.
-  const seatInfo = shell ? shell.info : targetInfo
-  const seatGroup = shell ? shell.group : (targetGroup ?? hull.group)
+  let seatInfo = targetInfo
+  let seatGroup = targetGroup ?? hull.group
+  if (shell) {
+    const union = new THREE.Group()
+    union.add(targetGroup ?? hull.group, shell.group)
+    union.updateWorldMatrix(true, true)
+    const env = groupEnvelope(union, {
+      length: targetInfo.length,
+      beam: targetInfo.beam,
+      height: targetInfo.height,
+    })
+    seatInfo = {
+      length: env.foreZ - env.aftZ,
+      beam: env.starX - env.portX,
+      height: env.topY - env.bottomY,
+      noseZ: env.foreZ,
+      sternZ: env.aftZ,
+      archetype: 'shell',
+      body: shell.info.body,
+      freeform: true,
+      anchors: env.anchors,
+    }
+    seatGroup = union
+  }
 
   // Modules in hull-local space, using the windowless material. The seat group
   // (shell, or the combined hulls, or the primary) is passed so the fit guard can

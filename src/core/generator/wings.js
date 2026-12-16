@@ -1,9 +1,10 @@
 // WINGS (layered hull system).
 //
 // 0-2 mirror-symmetric wing pairs mounted on the hull's flanks, each a lofted
-// solid that can sweep fore/aft, dihedral up/down, curve, and taper (stubby ->
-// long), and carry attachments: wingtip fixtures (nacelle / weapon / blister),
-// mid-wing pods (cyl / ovoid / nacelle, over/under/both), and surface guns
+// solid that can sweep fore/aft, dihedral up/down, curve, kink (angular dogleg:
+// a crease in the spanwise y path), and taper (stubby -> long), and carry
+// attachments: wingtip fixtures (nacelle / weapon / blister), mid-wing pods
+// (ovoid / nacelle / outrigger / ram, over/under/both), and surface guns
 // mounted directly on the wing. Off by default -> a true no-op for existing
 // ships (generateWings returns { groups: [], infos: [] } BEFORE any rng draw
 // or material use when disabled).
@@ -27,6 +28,7 @@
 //   x = rootX + t*span
 //   z = zRoot + sweep*t*span (+ tipShape z-shift)
 //   y = yRoot + dihedral*t*span + curvature*bend(t)*span
+//       (+ kink dogleg: kinkRise ramp past kinkPos when kinked)
 //   chord = lerp(rootChord, tipChord, t);  thick = chord*thickness
 // with tipShape reshaping the last TIP_ZONE stations.
 //
@@ -120,6 +122,11 @@ const CLIPPED_TIP_SCALE = 0.4 // 'clipped': hard chord cut at the last station
 const SWEPT_TIP_EXTRA = 0.16 // 'swept': extra aft z-shift (fraction of span)
 // Spanwise curvature bow: a smooth sine bow, zero at root and tip.
 const bend = (t) => Math.sin(Math.PI * t)
+// Angular dogleg (kink variant) defensive clamps: the schema bounds kinkPos to
+// [0.2, 0.8], but the builder floors guard un-normalized params so the
+// (1 - kinkPos) divisor can never reach zero.
+const KINK_POS_MIN = 0.05
+const KINK_POS_MAX = 0.95
 // Pair separation (pairs = 2): at least rootChord + 0.1 (fraction of length)
 // so the aft pair's roots clear the fore pair's, capped so the clamped root
 // range can never go empty on extreme root chords.
@@ -139,16 +146,28 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 // --- wing solid geometry ------------------------------------------------------
 
 // The spanwise station frames: per-station { x, y, z, hc, ht, chord, thick }
-// with the sweep/dihedral/curvature offsets, the tipShape reshaping, and the
-// degenerate-geometry floors applied.
+// with the sweep/dihedral/curvature/kink offsets, the tipShape reshaping, and
+// the degenerate-geometry floors applied.
 function buildStations(params, { rootX, yRoot, zRoot, spanX, rootChordL, tipChordL, L }) {
   const S = SPAN_STATIONS
+  // Angular dogleg (kink variant): a slope break (crease) in the spanwise y
+  // path at kinkPos — piecewise-linear, unlike the smooth sine `curvature`
+  // bow. The outboard span ramps from 0 at the crease to kinkRise * spanX at
+  // the tip (relative to the inboard linear extrapolation), so the crease slope
+  // is kinkRise / (1 - kinkPos): + = up (gull), - = down (anhedral). kink =
+  // false or kinkRise = 0 -> no offset (byte-identical wings). The crease falls
+  // between stations, so the loft reads it as an angular slope change (crisp on
+  // the faceted `sharp` surface, softened by the B-spline on `skinned`).
+  const kinked = params.kink === true && (params.kinkRise ?? 0) !== 0
+  const kinkPos = clamp(params.kinkPos ?? 0.5, KINK_POS_MIN, KINK_POS_MAX)
+  const kinkRise = params.kinkRise ?? 0
   const stations = []
   for (let j = 0; j < S; j++) {
     const t = j / (S - 1)
     const x = rootX + t * spanX
     let z = zRoot + params.sweep * t * spanX
-    const y = yRoot + params.dihedral * t * spanX + params.curvature * bend(t) * spanX
+    let y = yRoot + params.dihedral * t * spanX + params.curvature * bend(t) * spanX
+    if (kinked) y += kinkRise * Math.max(0, (t - kinkPos) / (1 - kinkPos)) * spanX
     let chord = lerp(rootChordL, tipChordL, t)
     // tipShape: reshape the last TIP_ZONE stations (u = 0..1 toward the tip).
     if (j >= S - TIP_ZONE) {
@@ -413,20 +432,6 @@ function addNacellePod(parent, r, len, { x, y, z, glowMat, mat }) {
 // Cosmetic blend collars for SKINNED wings (intersecting solids — decision
 // #1: connected, not unioned). They soften the pod-wing junction; sharp wings
 // keep crisp intersections instead.
-// A truncated cone flaring from the wing face (wide) to the pod (narrow), for
-// face-normal (Y-axis) pods.
-function addCollarRing(parent, { x, y, z, r, mat, dirY }) {
-  const wide = r * 1.45
-  const narrow = r * 0.95
-  const geo =
-    dirY > 0
-      ? new THREE.CylinderGeometry(narrow, wide, r * 0.9, 14)
-      : new THREE.CylinderGeometry(wide, narrow, r * 0.9, 14)
-  const m = new THREE.Mesh(geo, mat)
-  m.name = 'wingPodCollar'
-  m.position.set(x, y + dirY * r * 0.15, z)
-  parent.add(m)
-}
 // A squashed dome straddling the wing face, wider than the pod (a fillet skirt
 // for ovoid/blister pods).
 function addCollarDome(parent, { x, y, z, r, mat }) {
@@ -558,11 +563,14 @@ function buildTipFixture(params, st, { irng, weaponMat, glowMat, skinned }) {
   return g
 }
 
-// Mid-wing pods: a cylindrical / ovoid / engine-pod (nacelle) solid on the
-// wing's top/bottom face per podSide/podCount, placed at a seeded fraction
-// along span/chord, EMBEDDED into the wing (the pod overlaps the face by half
-// its half-extent; the nacelle rests on the face, embedded 0.55r). `both`
-// mirrors every pod onto the opposite face. Skinned mode adds fillet collars.
+// Mid-wing pods: an ovoid / engine-pod (nacelle) / pontoon-float (outrigger) /
+// ram-pylon solid on the wing's top/bottom face per podSide/podCount, placed
+// at a seeded fraction along span/chord, EMBEDDED into the wing (the pod
+// overlaps the face by half its half-extent; the nacelle rests on the face,
+// embedded 0.55r; the outrigger's strut embeds with the float hung clear of
+// the face). `both` mirrors every pod onto the opposite face. Skinned mode
+// adds fillet collars (except the angular ram, which keeps crisp
+// intersections by design).
 function buildMidWingPods(params, stations, { irng, weaponMat, glowMat, skinned }) {
   const g = new THREE.Group()
   g.name = 'wingPods'
@@ -594,16 +602,40 @@ function buildMidWingPods(params, stations, { irng, weaponMat, glowMat, skinned 
         pod.position.set(st.x, y, z)
         g.add(pod)
         if (skinned) addCollarDome(g, { x: st.x, y: yFace, z, r, mat: weaponMat })
-      } else {
-        // cyl: a face-normal drum, embedded to just past the mid-plane.
-        const len = r * 2.4
-        const y = yFace + dirY * len * 0.25
-        const pod = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 14), weaponMat)
-        pod.name = 'wingPodCyl'
-        pod.position.set(st.x, y, z)
+      } else if (shape === 'outrigger') {
+        // A flat pontoon float hung CLEAR of the face on a thin pylon strut
+        // (a seaplane-float / external-tank read): the strut embeds into the
+        // wing, the float hangs past a visible gap. No extra rng draws (the
+        // position draws above are shared by every shape).
+        const strutW = r * 0.22
+        const embed = r * 0.3
+        const gap = r * 0.8
+        const floatHY = r * 0.42 // the float's half-height (scaled sphere)
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(strutW, gap + floatHY + embed, strutW), weaponMat)
+        strut.name = 'wingPodStrut'
+        strut.position.set(st.x, yFace + dirY * (gap + floatHY - embed) * 0.5, z)
+        g.add(strut)
+        const pod = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), weaponMat)
+        pod.name = 'wingPodFloat'
+        pod.scale.set(0.7, 0.42, 1.5) // flat, chord-elongated pontoon
+        pod.position.set(st.x, yFace + dirY * (gap + floatHY), z)
         g.add(pod)
-        if (skinned) addCollarRing(g, { x: st.x, y: yFace, z, r, mat: weaponMat, dirY })
+        if (skinned) addCollarDome(g, { x: st.x, y: yFace, z, r: strutW * 1.6, mat: weaponMat })
+      } else if (shape === 'ram') {
+        // An angular ram pylon: a tapered square-section prism (a 4-sided
+        // cylinder -> diamond cross-section) aligned along Z (the travel axis),
+        // narrow at the fore end, straddling the face like a ram intake /
+        // wedge fairing. A housing, not an engine: no glow, and no skinned
+        // collar — the angular read keeps crisp intersections by design.
+        const len = r * 3.6
+        const pod = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.35, r, len, 4), weaponMat)
+        pod.name = 'wingPodRam'
+        pod.rotation.x = Math.PI / 2 // axis -> +Z; the narrow (fore) end forward
+        pod.position.set(st.x, yFace + dirY * r * 0.3, z)
+        g.add(pod)
       }
+      // Any other shape (including a legacy 'cyl' from an old saved config —
+      // normalizeConfig already falls it back to 'none') adds nothing.
     }
   }
   return g

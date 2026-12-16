@@ -500,21 +500,28 @@ export function makeSurfaceQuery(hullGroup, hullInfo) {
   for (let b = 0; b < NBINS; b++) {
     bins.push({ minY: Infinity, maxY: -Infinity, minX: Infinity, maxX: -Infinity, count: 0 })
   }
-  // FREEFORM (skin) hulls: a per-z-bin angular sector table for the
-  // origin-ray surfaceRadiusAt query. `FREEFORM_SECTORS` sectors around the
-  // origin (atan2(y, x)), each storing the FURTHEST vertex distance from the
-  // origin in that sector (Infinity = unpopulated). The sectoring is from the
-  // ORIGIN (not a per-bin centroid) because the callers consume an origin-ray
-  // distance (see surfaceRadiusAt).
+  // A per-z-bin angular sector table for the origin-ray surfaceRadiusAt query.
+  // `FREEFORM_SECTORS` sectors around the origin (atan2(y, x)), each storing the
+  // FURTHEST vertex distance from the origin in that sector (-Infinity =
+  // unpopulated). The sectoring is from the ORIGIN (not a per-bin centroid)
+  // because the callers consume an origin-ray distance (see surfaceRadiusAt).
+  //
+  // Built for EVERY hull (not just freeform/skin): the ellipse formula that
+  // surfaceRadiusAt used to fall back on UNDER-reads non-elliptical
+  // cross-sections at diagonal angles — measured ~10% on anisotropically
+  // scaled hex lofts, ~25% on the stretched-sphere saucer, ~96% on the
+  // insect ellipsoid chain (its bins go empty between bulges) — which buried
+  // radial placements (greebles, the aft engine ring) inside the hull. The
+  // sector table answers the TRUE outer surface per (bin, sector) for any
+  // sampled geometry; surfaceRadiusAt takes max(ellipse, sector) so the
+  // ellipse stays a floor and the table never under-reads.
   const FREEFORM_SECTORS = 24
   const isFreeform = !!hullInfo.freeform
   // The sector table stores the FURTHEST origin distance per (bin, sector). The
   // sentinel for "unpopulated" is -Infinity (not Infinity) so the max update
   // `if (r > table[sec]) table[sec] = r` actually writes (r >= 0 > -Infinity);
   // a populated sector holds a radius >= 0.
-  const sectorTables = isFreeform
-    ? Array.from({ length: NBINS }, () => new Float64Array(FREEFORM_SECTORS).fill(-Infinity))
-    : null
+  const sectorTables = Array.from({ length: NBINS }, () => new Float64Array(FREEFORM_SECTORS).fill(-Infinity))
   const binIndex = (z) => {
     const f = (z + halfLen) / (2 * halfLen) // 0 at stern .. 1 at nose
     return Math.max(0, Math.min(NBINS - 1, Math.floor(f * NBINS)))
@@ -524,6 +531,15 @@ export function makeSurfaceQuery(hullGroup, hullInfo) {
   let hasGeometry = false
   if (hullGroup) {
     const v = new THREE.Vector3()
+    // Sector-table sample helper: origin-ray distance + angular sector bucket.
+    const addSectorSample = (x, y, z) => {
+      const r = Math.hypot(x, y)
+      let ang = Math.atan2(y, x)
+      if (ang < 0) ang += Math.PI * 2
+      const sec = Math.min(FREEFORM_SECTORS - 1, Math.floor((ang / (Math.PI * 2)) * FREEFORM_SECTORS))
+      const table = sectorTables[binIndex(z)]
+      if (r > table[sec]) table[sec] = r
+    }
     hullGroup.traverse((o) => {
       if (!o.isMesh) return
       const g = o.geometry
@@ -542,14 +558,100 @@ export function makeSurfaceQuery(hullGroup, hullInfo) {
         if (v.x > bin.maxX) bin.maxX = v.x
         bin.count++
         hasGeometry = true
-        if (sectorTables) {
-          // Origin-ray distance + angular sector for the freeform table.
-          const r = Math.hypot(v.x, v.y)
-          let ang = Math.atan2(v.y, v.x)
-          if (ang < 0) ang += Math.PI * 2
-          const sec = Math.min(FREEFORM_SECTORS - 1, Math.floor((ang / (Math.PI * 2)) * FREEFORM_SECTORS))
-          const table = sectorTables[binIndex(v.z)]
-          if (r > table[sec]) table[sec] = r
+        if (sectorTables) addSectorSample(v.x, v.y, v.z)
+      }
+      // Triangle z-slice rasterization: clip each triangle against the centre
+      // plane of every z-bin it spans and sample the cross-section (endpoints +
+      // midpoint). Vertex-only sampling leaves bins EMPTY wherever the
+      // tessellation has no vertices there (sparse skin rings, long thin
+      // triangles) — the sector query then lerps across the gap and
+      // under-reads rapidly-flaring surfaces, burying modules (measured: shell
+      // flare gaps at 0.41-0.9 of truth, saucer rim chords, insect head
+      // connector). Rasterizing the chord surface fills every bin a triangle
+      // touches.
+      if (sectorTables) {
+        const index = g.index
+        const triCount = index ? index.count / 3 : pos.count / 3
+        const ta = new THREE.Vector3()
+        const tb = new THREE.Vector3()
+        const tc = new THREE.Vector3()
+        for (let t = 0; t < triCount; t++) {
+          const i0 = index ? index.getX(t * 3) : t * 3
+          const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1
+          const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2
+          ta.fromBufferAttribute(pos, i0).applyMatrix4(mat4)
+          tb.fromBufferAttribute(pos, i1).applyMatrix4(mat4)
+          tc.fromBufferAttribute(pos, i2).applyMatrix4(mat4)
+          const b0 = binIndex(Math.min(ta.z, tb.z, tc.z))
+          const b1 = binIndex(Math.max(ta.z, tb.z, tc.z))
+          for (let bb = b0; bb <= b1; bb++) {
+            const zc = zAtBin(bb)
+            // Clip (ta,tb,tc) against the plane z = zc: collect the edge
+            // crossings (0-2 for a triangle), then sample them + the midpoint.
+            let n = 0
+            let px = 0, py = 0, qx = 0, qy = 0
+            let dp = ta.z - zc
+            let dq = tb.z - zc
+            if ((dp < 0) !== (dq < 0)) {
+              const tt = dp / (dp - dq)
+              px = ta.x + (tb.x - ta.x) * tt
+              py = ta.y + (tb.y - ta.y) * tt
+              n = 1
+            }
+            dp = tb.z - zc
+            dq = tc.z - zc
+            if ((dp < 0) !== (dq < 0)) {
+              const tt = dp / (dp - dq)
+              if (n === 0) {
+                px = tb.x + (tc.x - tb.x) * tt
+                py = tb.y + (tc.y - tb.y) * tt
+                n = 1
+              } else {
+                qx = tb.x + (tc.x - tb.x) * tt
+                qy = tb.y + (tc.y - tb.y) * tt
+                n = 2
+              }
+            }
+            dp = tc.z - zc
+            dq = ta.z - zc
+            if ((dp < 0) !== (dq < 0)) {
+              const tt = dp / (dp - dq)
+              if (n === 0) {
+                px = tc.x + (ta.x - tc.x) * tt
+                py = tc.y + (ta.y - tc.y) * tt
+                n = 1
+              } else if (n === 1) {
+                qx = tc.x + (ta.x - tc.x) * tt
+                qy = tc.y + (ta.y - tc.y) * tt
+                n = 2
+              }
+            }
+            // Feed the clip samples into the bin extrema too: the windowed
+            // maxSideAt / surfaceAt / girthAt queries read these, and a coarse
+            // tessellation (plate shells, long thin triangles) leaves the true
+            // chord surface between sparse vertex rows — without the samples,
+            // maxSideAt under-reads the flank and side-mounted parts (nacelle
+            // flanges) bury inside the surface.
+            const binB = bins[bb]
+            const sampleBin = (x, y) => {
+              if (y < binB.minY) binB.minY = y
+              if (y > binB.maxY) binB.maxY = y
+              if (x < binB.minX) binB.minX = x
+              if (x > binB.maxX) binB.maxX = x
+              binB.count++
+            }
+            if (n >= 2) {
+              addSectorSample(px, py, zc)
+              addSectorSample(qx, qy, zc)
+              addSectorSample((px + qx) / 2, (py + qy) / 2, zc)
+              sampleBin(px, py)
+              sampleBin(qx, qy)
+              sampleBin((px + qx) / 2, (py + qy) / 2)
+            } else if (n === 1) {
+              addSectorSample(px, py, zc)
+              sampleBin(px, py)
+            }
+          }
         }
       }
     })
@@ -739,24 +841,49 @@ export function makeSurfaceQuery(hullGroup, hullInfo) {
     if (r1 === -Infinity) return r0
     return lerp(r0, r1, clamp(f, 0, 1))
   }
-  const sectorRadiusAt = (angle, b) => {
-    const table = sectorTables[b]
-    // Nearest populated sector (circular scan) within a bin.
-    const populated = (tbl) => {
-      for (let s = 0; s < FREEFORM_SECTORS; s++) if (tbl[s] !== -Infinity) return true
-      return false
+  const tablePopulated = (tbl) => {
+    for (let s = 0; s < FREEFORM_SECTORS; s++) if (tbl[s] !== -Infinity) return true
+    return false
+  }
+  // Sector radius at an EXACT Z, linearly interpolated between the bracketing
+  // POPULATED bins. The triangle z-slice rasterization above fills nearly
+  // every bin, but a bin can still be empty where no triangle spans it (e.g.
+  // beyond the geometry's z-extent); snapping to a single neighbouring bin
+  // over/under-reads on tapers, so this lerps between the two nearest
+  // populated bins for a smooth, accurate answer at any Z.
+  const sectorRadiusAtZ = (angle, z) => {
+    const b0 = binIndex(z)
+    if (tablePopulated(sectorTables[b0])) return freeformSectorAngle(sectorTables[b0], angle)
+    let lo = b0 - 1
+    while (lo >= 0 && !tablePopulated(sectorTables[lo])) lo--
+    let hi = b0 + 1
+    while (hi < NBINS && !tablePopulated(sectorTables[hi])) hi++
+    if (lo < 0 && hi >= NBINS) return null
+    if (lo < 0) return freeformSectorAngle(sectorTables[hi], angle)
+    if (hi >= NBINS) return freeformSectorAngle(sectorTables[lo], angle)
+    const r0 = freeformSectorAngle(sectorTables[lo], angle)
+    const r1 = freeformSectorAngle(sectorTables[hi], angle)
+    if (r0 === null) return r1
+    if (r1 === null) return r0
+    const t = (z - zAtBin(lo)) / (zAtBin(hi) - zAtBin(lo))
+    return lerp(r0, r1, clamp(t, 0, 1))
+  }
+
+  // Sector radius at an angle, sampled at the query angle AND ±half a sector,
+  // taking the max. A vertex sitting just inside a sector boundary contributes
+  // only to ITS sector, so a query exactly on (or just past) the boundary reads
+  // only the smaller neighbour sector and under-reads the chord surface near
+  // that vertex (measured: 0.90 of truth on chamfered hex cross-sections). The
+  // ±half-sector sample caps the angular over-read at one sector width — a
+  // slight float is safe for module seating; a burying under-read is not.
+  const SECTOR_ANGLE = (Math.PI * 2) / FREEFORM_SECTORS
+  const sectorRadiusNear = (angle, z) => {
+    let best = null
+    for (const a of [angle - SECTOR_ANGLE / 2, angle, angle + SECTOR_ANGLE / 2]) {
+      const r = sectorRadiusAtZ(a, z)
+      if (r !== null && (best === null || r > best)) best = r
     }
-    if (!populated(table)) {
-      // Fall back to the nearest non-empty bin's table.
-      let lo = b - 1
-      while (lo >= 0 && !populated(sectorTables[lo])) lo--
-      let hi = b + 1
-      while (hi < NBINS && !populated(sectorTables[hi])) hi++
-      if (lo < 0 && hi >= NBINS) return null
-      const tbl = lo < 0 ? sectorTables[hi] : sectorTables[lo]
-      return freeformSectorAngle(tbl, angle)
-    }
-    return freeformSectorAngle(table, angle)
+    return best
   }
 
   function surfaceRadiusAt(angle, z) {
@@ -772,9 +899,9 @@ export function makeSurfaceQuery(hullGroup, hullInfo) {
     if (isFreeform) {
       // The dense skin tessellation fills every z-bin across the skin's
       // z-extent (the envelope is derived from the geometry, so the bins map
-      // exactly), so the containing bin's table is populated. sectorRadiusAt
-      // already falls back to neighboring bins for the rare empty case.
-      const r = sectorRadiusAt(angle, b0)
+      // exactly), so the containing bin's table is populated. sectorRadiusNear
+      // already falls back to neighboring bins/sectors for the rare sparse case.
+      const r = sectorRadiusNear(angle, z)
       const floor = Math.min(halfBeam, halfHeight) * 0.05
       return r !== null ? Math.max(r, floor) : Math.min(halfBeam, halfHeight) * 0.1
     }
@@ -796,14 +923,13 @@ export function makeSurfaceQuery(hullGroup, hullInfo) {
     if (isTwin) {
       // For a two-tube section, the tube on the pod's side (sign of cosA) is
       // approximately a circle of radius tubeR centered at (tubeCx, 0). The
-      // tube center is at TWIN_TUBE_OFFSET × beam from the centreline and the
-      // tube beam is TWIN_TUBE_BEAM × beam, so (in units of halfX ≈ beam/2):
-      //   tubeCx = (TWIN_TUBE_OFFSET × beam) / (2 × halfX) × halfX
-      //          = TWIN_TUBE_OFFSET × beam / 2  (when halfX ≈ beam/2)
+      // tubes are built at ±TWIN_TUBE_OFFSET × beam from the centreline (see
+      // buildTwin in hull.js), so:
+      //   tubeCx = TWIN_TUBE_OFFSET × beam
       //   tubeR  = (TWIN_TUBE_BEAM × beam) / 2
       // Using the actual geometry constants so the query matches the built hull.
       const beam = hullInfo.beam ?? DEFAULT_BEAM
-      const tubeCx = (TWIN_TUBE_OFFSET * beam) / 2
+      const tubeCx = TWIN_TUBE_OFFSET * beam
       const tubeR = (TWIN_TUBE_BEAM * beam) / 2
       const a = cosA
       const b = -2 * tubeCx * a
@@ -817,6 +943,12 @@ export function makeSurfaceQuery(hullGroup, hullInfo) {
         // tube's outer edge in the X direction.
         r = tubeCx + tubeR
       }
+      // The tubes are lofted POLYGON sections (hex/octagon/...), not circles:
+      // the analytic circle under-reads at the polygon corners, burying
+      // surface features there. The rasterized sector table captures the real
+      // vertices — take the max (bounded over-read, safe for seating).
+      const rSectorTwin = sectorRadiusNear(angle, z)
+      if (rSectorTwin !== null) r = Math.max(r, rSectorTwin)
       const floor = Math.min(halfBeam, halfHeight) * 0.05
       return Math.max(r, floor)
     }
@@ -833,6 +965,13 @@ export function makeSurfaceQuery(hullGroup, hullInfo) {
     // predicts (the bulge peaks between the bin's sample points). A small boost
     // (11%) keeps the pod outboard of the hull's actual surface.
     if (hullInfo.archetype === 'insect') r *= INSECT_SURFACE_BOOST
+    // The sector table is built for EVERY hull (not just freeform ones): the
+    // analytic ellipse under-reads hex/disc/saucer/blocky/wedge/dreadnought
+    // cross-sections (measured worst case ~0.04 of truth on insect). Taking
+    // the max with the ray-sampled sector radius guarantees the query never
+    // reads inside the actual geometry.
+    const rSector = sectorRadiusNear(angle, z)
+    if (rSector !== null) r = Math.max(r, rSector)
     // Small floor guards against a degenerate zero (e.g. a perfectly flat stern
     // cap with no cross-section at the exact Z). Does not push the pod
     // outboard of the real hull.
@@ -2544,8 +2683,18 @@ function buildWeapon(rng, ctx) {
     const side = n > 1 ? (i % 2 === 0 ? -1 : 1) : 0
     const sideExt = surface.surfaceAt('side', z)
     const bottomExt = surface.surfaceAt('bottom', z)
-    mountX = side * Math.min(R * 0.8, sideExt * 0.4)
-    mountY = bottomExt * 0.55
+    // Aim direction: the heuristic chin spot (outboard + below). Project it onto
+    // the hull's ACTUAL surface via the origin-ray sector query — seating at the
+    // raw heuristic point lands the mount INSIDE the hull volume on many
+    // cross-sections (measured: hex/disc/insect chins 100% buried). The embed
+    // pulls the seat point slightly inward so the housing sits flush.
+    const aimX = side * Math.min(R * 0.8, sideExt * 0.4)
+    const aimY = bottomExt * 0.55
+    const theta = Math.atan2(aimY, aimX)
+    const rSurf = surface.surfaceRadiusAt(theta, z)
+    const k = 1 - WEAPON_EMBED * 0.5
+    mountX = Math.cos(theta) * rSurf * k
+    mountY = Math.sin(theta) * rSurf * k
     barrelY = mountY + dirY * R * 0.2
   } else if (position === 'belly') {
     if (isTwin) {
@@ -2668,7 +2817,7 @@ function buildWeapon(rng, ctx) {
   // 1. The mount (housing), sized to enclose the barrels so the breech sits
   //    fully inside. The mount's meshes are at absolute coords (the group origin
   //    is the hull origin).
-  const mount = buildMount(preset.mount, weaponMat, { R, mountX, mountY, z, dirY }, maxBarrelRadius)
+  const mount = buildMount(preset.mount, weaponMat, { R, mountX, mountY, z, dirY, surface }, maxBarrelRadius)
   g.add(mount)
   // 2. The barrels, spread in X around the mount's centreline, all identical
   //    (same thickness/length). The breech of each starts at z + R*0.2 (forward
@@ -2733,13 +2882,13 @@ function buildWeapon(rng, ctx) {
 // Exported (additive) so the wings layer can compose wing-local weapon groups
 // from the same part families (buildWeapon itself is NOT restructured).
 export function buildMount(style, mat, base, br) {
-  const { R, mountX, mountY, z, dirY } = base
+  const { R, mountX, mountY, z, dirY, surface } = base
   switch (style) {
-    case 'hex': return buildMountHex(mat, { R, mountX, mountY, z, dirY }, br)
+    case 'hex': return buildMountHex(mat, { R, mountX, mountY, z, dirY, surface }, br)
     case 'boxy': return buildMountBoxy(mat, { R, mountX, mountY, z, dirY }, br)
     case 'faceted': return buildMountFaceted(mat, { R, mountX, mountY, z, dirY }, br)
     case 'angular': return buildMountAngular(mat, { R, mountX, mountY, z, dirY }, br)
-    case 'low': return buildMountLow(mat, { R, mountX, mountY, z, dirY }, br)
+    case 'low': return buildMountLow(mat, { R, mountX, mountY, z, dirY, surface }, br)
     case 'dome':
     default: return buildMountDome(mat, { R, mountX, mountY, z, dirY }, br)
   }
@@ -2808,7 +2957,7 @@ function buildMountDome(mat, base, br) {
 // Hex: a hexagonal mat gunhouse (6-sided cylinder), the workhorse mount for
 // multi-barrel and cannon weapons. Made taller by br so the breech is enclosed.
 function buildMountHex(mat, base, br) {
-  const { R, mountX, mountY, z, dirY } = base
+  const { R, mountX, mountY, z, dirY, surface } = base
   const group = new THREE.Group()
   group.name = 'weaponMount:hex'
   addContactPlate(group, mat, mountX, mountY, z, R, dirY)
@@ -2816,7 +2965,7 @@ function buildMountHex(mat, base, br) {
   house.name = 'weaponMountHexHouse'
   house.position.set(mountX, mountY + dirY * (R * 0.06 + br / 2), z)
   group.add(house)
-  addAftArm(group, mat, mountX, mountY, z, R, dirY)
+  addAftArm(group, mat, mountX, mountY, z, R, dirY, surface)
   return group
 }
 
@@ -2874,7 +3023,7 @@ function buildMountAngular(mat, base, br) {
 
 // Low: a sleek low hexagonal profile (the railgun housing).
 function buildMountLow(mat, base, br) {
-  const { R, mountX, mountY, z, dirY } = base
+  const { R, mountX, mountY, z, dirY, surface } = base
   const group = new THREE.Group()
   group.name = 'weaponMount:low'
   addContactPlate(group, mat, mountX, mountY, z, R, dirY)
@@ -2882,7 +3031,7 @@ function buildMountLow(mat, base, br) {
   profile.name = 'weaponMountLowProfile'
   profile.position.set(mountX, mountY + dirY * (R * 0.04 + br / 2), z)
   group.add(profile)
-  addAftArm(group, mat, mountX, mountY, z, R, dirY)
+  addAftArm(group, mat, mountX, mountY, z, R, dirY, surface)
   return group
 }
 
@@ -3243,10 +3392,21 @@ function addContactPlate(group, mat, x, y, z, r, dirY = 1) {
 
 // A thin box going aft from the mount toward the hull (structural trail).
 // `dirY` = +1 (hull below) or -1 (hull above); the arm points toward the hull.
-function addAftArm(group, mat, x, y, z, r, dirY = 1) {
+// When a surface query is available the trail is seated ON the hull at the
+// arm's own z: the mount's y is embedded below the deck (fit guard), so a
+// trail at mount level sinks entirely inside the hull and disappears. The
+// trail straddles the surface (a thin edge stays proud) so it reads as
+// connecting the weapon to the hull behind it.
+function addAftArm(group, mat, x, y, z, r, dirY = 1, surface = null) {
   const arm = new THREE.Mesh(new THREE.BoxGeometry(r * 0.12, r * 0.1, r * 0.45), mat)
   arm.name = 'weaponAftArm'
-  arm.position.set(x, y - dirY * r * 0.06, z - r * 0.28)
+  let armY = y - dirY * r * 0.06
+  if (surface) {
+    const armZ = z - r * 0.28
+    const surfY = surface.surfaceAt(dirY === 1 ? 'top' : 'bottom', armZ)
+    armY = surfY - dirY * r * 0.02
+  }
+  arm.position.set(x, armY, z - r * 0.28)
   group.add(arm)
   return arm
 }
@@ -4188,7 +4348,17 @@ function buildHullFeature(rng, ctx) {
     default: g = buildHullFeatureGreeble(irng, base); break
   }
   g.name = `hullFeature:${style}:${i}`
-  const embed = Math.max(0.1, 0.05 * s * Math.min(hull.beam, hull.height))
+  // Clamp the embed to the feature's OWN outward extent: the raw formula
+  // (up to ~0.5 for big beams) exceeds small flat features' height (panel
+  // hatches / greebles are a few hundredths tall), swallowing them entirely
+  // inside the hull. The feature is built with local +Y as its outward axis
+  // (orientLocalFrame maps +Y -> the surface normal), so the bbox's +Y extent
+  // is how far it protrudes when seated flush.
+  g.updateMatrixWorld(true)
+  const featBox = new THREE.Box3().setFromObject(g)
+  const outward = featBox.isEmpty() ? 0 : Math.max(0, featBox.max.y)
+  const rawEmbed = Math.max(0.1, 0.05 * s * Math.min(hull.beam, hull.height))
+  const embed = Math.min(rawEmbed, Math.max(0.02, outward * 0.35))
   if (position === 'nose') {
     // Nose: orient local +Y -> +Z (forward); seat the base just inside the nose
     // tip so the feature protrudes forward. Centreline (excluded from the mirror).

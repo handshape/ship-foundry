@@ -325,8 +325,9 @@ export const SHIP_CONFIG_SCHEMA = {
   },
 
   // Wings (layered hull system): 0-2 mirror-symmetric wing pairs mounted on the
-  // hull's flanks, each a lofted solid that can sweep, dihedral, curve, taper,
-  // and carry attachments (wingtip pods / mid-wing pods / surface weapons).
+  // hull's flanks, each a lofted solid that can sweep, dihedral, curve, kink
+  // (angular dogleg), taper, and carry attachments (wingtip pods / mid-wing
+  // pods / surface weapons).
   // Off by default (a no-op for existing ships). Inserted AFTER `shell` so
   // `randomFromSchema`'s draw order is unchanged for every pre-existing field.
   // The choice enums here are INLINE LITERALS (the shell.js pattern) — no new
@@ -374,9 +375,10 @@ export const SHIP_CONFIG_SCHEMA = {
       // Scale of the tip fixture (around a base derived from the tip's local
       // chord/thickness, so a stubby wing gets a proportionally smaller pod).
       tipSize: num(0.4, 1.6, 1),
-      // Mid-wing pod shape: none / cylindrical / ovoid / nacelle (elongated
-      // engine pod + exhaust, covering underslung/overslung nacelles).
-      pods: choice(['none', 'cyl', 'ovoid', 'nacelle'], 'none'),
+      // Mid-wing pod shape: none / ovoid (dome) / nacelle (elongated engine
+      // pod + exhaust) / outrigger (pontoon float hung on a pylon strut) /
+      // ram (angular tapered ram pylon along Z).
+      pods: choice(['none', 'ovoid', 'nacelle', 'outrigger', 'ram'], 'none'),
       // Which face the pods mount on: under / over / both (both mirrors each
       // pod onto the opposite face).
       podSide: choice(['under', 'over', 'both'], 'under'),
@@ -385,6 +387,16 @@ export const SHIP_CONFIG_SCHEMA = {
       // Surface weapons: 0-N gun emplacements mounted directly on the wing's
       // top face (deck-gun read), barrels +Z.
       surfaceWeapons: numW(0, 3, 0, true, [0, 0, 1, 2]),
+      // --- angular bend (kink variant) ---
+      // kink = an angular dogleg: a slope break (crease) in the spanwise y path
+      // at kinkPos, unlike the smooth sine `curvature` bow. The outboard span is
+      // offset by kinkRise at the tip vs the inboard linear extrapolation
+      // (fraction of SPAN; + = up / gull, - = down / anhedral). kink = false or
+      // kinkRise = 0 -> no bend (byte-identical wings). No dedicated rng draws;
+      // appended after surfaceWeapons so the randomFromSchema stream is unchanged.
+      kink: flag(false),
+      kinkPos: num(0.2, 0.8, 0.5),
+      kinkRise: num(-0.6, 0.6, 0.35),
     },
   },
 }

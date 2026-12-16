@@ -156,9 +156,10 @@ const WINGS_CONTROLS = [
     type: 'select',
     options: [
       { label: 'None', value: 'none' },
-      { label: 'Cylindrical', value: 'cyl' },
       { label: 'Ovoid', value: 'ovoid' },
       { label: 'Nacelle', value: 'nacelle' },
+      { label: 'Outrigger (float)', value: 'outrigger' },
+      { label: 'Ram pylon', value: 'ram' },
     ],
   },
   {
@@ -173,6 +174,9 @@ const WINGS_CONTROLS = [
   },
   { key: 'podCount', label: 'Pods per wing', type: 'slider', min: 1, max: 2, step: 1, int: true },
   { key: 'surfaceWeapons', label: 'Surface weapons (0–3)', type: 'slider', min: 0, max: 3, step: 1, int: true },
+  { key: 'kink', label: 'Kinked (angular bend)', type: 'toggle' },
+  { key: 'kinkPos', label: 'Kink position (fraction of span)', type: 'slider', min: 0.2, max: 0.8, step: 0.01 },
+  { key: 'kinkRise', label: 'Kink rise (fraction of span, + = up)', type: 'slider', min: -0.6, max: 0.6, step: 0.01 },
 ]
 
 // The texture group: the 4-color palette first (color inputs), then the

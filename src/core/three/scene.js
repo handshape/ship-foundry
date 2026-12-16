@@ -304,35 +304,11 @@ export function createViewport(container, { preset = 'three-quarter', antialias 
 
   LIGHTING_RIG(scene)
 
-  // A large, mostly-invisible ground plane that receives the ship's shadow.
-  // It sits just below the ship's origin (the ship floats above it) and is a
-  // ShadowMaterial so only the shadow is drawn — the background shows through
-  // everywhere else.
-  const shadowPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(800, 800),
-    new THREE.ShadowMaterial({ opacity: 0.35 }),
-  )
-  shadowPlane.rotation.x = -Math.PI / 2
-  shadowPlane.position.y = -60
-  shadowPlane.receiveShadow = true
-  scene.add(shadowPlane)
-
   const stars = createStarfield()
   scene.add(stars)
 
   const streaks = createStreaks()
   scene.add(streaks.object)
-
-  // Explicit +Z "forward" arrow so the convention is visible at a glance.
-  const zAxis = new THREE.ArrowHelper(
-    new THREE.Vector3(0, 0, 1),
-    new THREE.Vector3(0, 0, 0),
-    6,
-    0x22c55e,
-    1,
-    0.5,
-  )
-  scene.add(zAxis)
 
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
@@ -355,20 +331,12 @@ export function createViewport(container, { preset = 'three-quarter', antialias 
       framePending = true
       return
     }
-    framePending = false
-    const result = frameToObject(camera, controls, ship, 1.12)
-    if (result) {
-      frameCenter.copy(result.center)
-      frameDistance = result.distance
-      // Seat the shadow-catcher just below the ship's lowest point and size it
-      // to cover the ship's footprint, so the key light's shadow always lands
-      // on it regardless of ship scale.
-      _box.setFromObject(ship)
-      const drop = Math.max(4, _box.getSize(_sz).y * 0.1 + 2)
-      shadowPlane.position.set(frameCenter.x, _box.min.y - drop, frameCenter.z)
-      const footprint = Math.max(20, _box.getSize(_sz).x, _box.getSize(_sz).z) * 2
-      shadowPlane.scale.set(footprint / 800, footprint / 800, 1)
-      // Seat the streak volume on the ship: shell radius from the largest
+      framePending = false
+      const result = frameToObject(camera, controls, ship, 1.12)
+      if (result) {
+        frameCenter.copy(result.center)
+        frameDistance = result.distance
+        // Seat the streak volume on the ship: shell radius from the largest
       // half-extent, streaming length from the hull length.
       _box.getSize(_sz)
       streaks.setFrame(
