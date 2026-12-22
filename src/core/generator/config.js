@@ -158,6 +158,9 @@ export const SHIP_CONFIG_SCHEMA = {
           // The shape of the pod's aft (trailing) end: dome / point / scallop /
           // flared / vented. A distinct exhaust form per ship.
           tail: choice(NACELLE_TAIL_OPTIONS, 'dome'),
+          // Weapons on the leading (fore) tip of the nacelle pod: 0-2 weapons
+          // pointing +Z (forward). Off by default.
+          tipWeapons: numW(0, 2, 0, true, [0, 0, 1, 2]),
         },
       },
       weapons: {
@@ -372,13 +375,17 @@ export const SHIP_CONFIG_SCHEMA = {
       // Wingtip fixture: none / nacelle (engine pod) / weapon (tip pod +
       // forward barrels) / blister (pod).
       tip: choice(['none', 'nacelle', 'weapon', 'blister'], 'none'),
+      // Wingtip weapon: 0-2 weapons mounted on the wingtip pod (if present).
+      // 'none' = no weapons, 1/2 = that many weapons. Only applies when tip != 'none'.
+      tipWeapons: numW(0, 2, 0, true, [0, 0, 1, 2]),
       // Scale of the tip fixture (around a base derived from the tip's local
       // chord/thickness, so a stubby wing gets a proportionally smaller pod).
       tipSize: num(0.4, 1.6, 1),
       // Mid-wing pod shape: none / ovoid (dome) / nacelle (elongated engine
       // pod + exhaust) / outrigger (pontoon float hung on a pylon strut) /
-      // ram (angular tapered ram pylon along Z).
-      pods: choice(['none', 'ovoid', 'nacelle', 'outrigger', 'ram'], 'none'),
+      // ram (angular tapered ram pylon along Z) / gunpod (housing with weapon
+      // barrels exposed at its tip, no turret parts).
+      pods: choice(['none', 'ovoid', 'nacelle', 'outrigger', 'ram', 'gunpod'], 'none'),
       // Which face the pods mount on: under / over / both (both mirrors each
       // pod onto the opposite face).
       podSide: choice(['under', 'over', 'both'], 'under'),
@@ -387,6 +394,12 @@ export const SHIP_CONFIG_SCHEMA = {
       // Surface weapons: 0-N gun emplacements mounted directly on the wing's
       // top face (deck-gun read), barrels +Z.
       surfaceWeapons: numW(0, 3, 0, true, [0, 0, 1, 2]),
+      // Which face the surface weapons mount on: top / bottom / both.
+      // 'both' places a gun on each face (mirrored).
+      surfaceWeaponSide: choice(['top', 'bottom', 'both'], 'top'),
+      // Chordwise bias for surface weapons: neutral (mid-chord), leading (forward
+      // half), trailing (aft half). Affects the zFrac distribution.
+      weaponBias: choice(['neutral', 'leading', 'trailing'], 'neutral'),
       // --- angular bend (kink variant) ---
       // kink = an angular dogleg: a slope break (crease) in the spanwise y path
       // at kinkPos, unlike the smooth sine `curvature` bow. The outboard span is

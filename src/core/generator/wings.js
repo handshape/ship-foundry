@@ -4,10 +4,11 @@
 // solid that can sweep fore/aft, dihedral up/down, curve, kink (angular dogleg:
 // a crease in the spanwise y path), and taper (stubby -> long), and carry
 // attachments: wingtip fixtures (nacelle / weapon / blister), mid-wing pods
-// (ovoid / nacelle / outrigger / ram, over/under/both), and surface guns
-// mounted directly on the wing. Off by default -> a true no-op for existing
-// ships (generateWings returns { groups: [], infos: [] } BEFORE any rng draw
-// or material use when disabled).
+// (ovoid / nacelle / outrigger / ram / gunpod, over/under/both), and surface guns
+// mounted directly on the wing's top/bottom/both faces with leading/trailing/
+// neutral chord bias. Off by default -> a true no-op for existing ships
+// (generateWings returns { groups: [], infos: [] } BEFORE any rng draw or
+// material use when disabled).
 //
 // Contiguity model (decision #1): CONNECTED, NOT WATERTIGHT. The wing is a
 // single closed lofted solid whose root embeds into the hull; every
@@ -509,15 +510,34 @@ function buildWingWeapon(irng, { R, len, x, y, z, dirY, mat, glowMat }) {
 // tip solid (centring the fixture on the tip guarantees an intersection: the
 // fixture always contains points inside the tip section). Base size derived
 // from the tip's local chord/thickness (a stubby wing gets a proportionally
-// smaller fixture), scaled by params.tipSize.
+// smaller fixture), scaled by params.tipSize. If tipWeapons > 0, additional
+// weapons are mounted on the tip pod (forward-facing, +Z).
 function buildTipFixture(params, st, { irng, weaponMat, glowMat, skinned }) {
   const g = new THREE.Group()
   const tipR = Math.max(st.chord * 0.3, st.thick * 0.9, MIN_TIP_FIXTURE) * (params.tipSize ?? 1)
   switch (params.tip) {
     case 'nacelle': {
       g.name = 'wingTipNacelle'
-      addNacellePod(g, tipR, tipR * 3.2, { x: st.x, y: st.y, z: st.z, glowMat, mat: weaponMat })
+      const podLen = tipR * 3.2
+      addNacellePod(g, tipR, podLen, { x: st.x, y: st.y, z: st.z, glowMat, mat: weaponMat })
       if (skinned) addCollarBand(g, { x: st.x, y: st.y, z: st.z, r: tipR, mat: weaponMat })
+      // Tip weapons: mounted on the fore end of the nacelle pod.
+      const tipWeapons = Math.max(0, Math.round(params.tipWeapons ?? 0))
+      for (let w = 0; w < tipWeapons; w++) {
+        const R = tipR * 0.7
+        g.add(
+          buildWingWeapon(irng, {
+            R,
+            len: R * 1.2,
+            x: st.x,
+            y: st.y + tipR * 0.5,
+            z: st.z + podLen * 0.5,
+            dirY: 1,
+            mat: weaponMat,
+            glowMat,
+          }),
+        )
+      }
       break
     }
     case 'blister': {
@@ -528,6 +548,23 @@ function buildTipFixture(params, st, { irng, weaponMat, glowMat, skinned }) {
       pod.position.set(st.x, st.y, st.z)
       g.add(pod)
       if (skinned) addCollarDome(g, { x: st.x, y: st.y, z: st.z, r: tipR, mat: weaponMat })
+      // Tip weapons: mounted on top of the blister pod.
+      const tipWeapons = Math.max(0, Math.round(params.tipWeapons ?? 0))
+      for (let w = 0; w < tipWeapons; w++) {
+        const R = tipR * 0.65
+        g.add(
+          buildWingWeapon(irng, {
+            R,
+            len: R * 1.1,
+            x: st.x,
+            y: st.y + tipR * 0.85 * 0.5,
+            z: st.z,
+            dirY: 1,
+            mat: weaponMat,
+            glowMat,
+          }),
+        )
+      }
       break
     }
     case 'weapon': {
@@ -555,6 +592,24 @@ function buildTipFixture(params, st, { irng, weaponMat, glowMat, skinned }) {
         }),
       )
       if (skinned) addCollarDome(g, { x: st.x, y: st.y, z: st.z, r: tipR, mat: weaponMat })
+      // Additional tip weapons (if tipWeapons > 0): mounted on the pod's sides.
+      const tipWeapons = Math.max(0, Math.round(params.tipWeapons ?? 0))
+      for (let w = 0; w < tipWeapons; w++) {
+        const R2 = podR * 0.6
+        const sideOffset = (w === 0 ? -1 : 1) * podR * 0.9
+        g.add(
+          buildWingWeapon(irng, {
+            R: R2,
+            len: R2 * 1.0,
+            x: st.x + sideOffset,
+            y: st.y + podR * 0.3,
+            z: st.z,
+            dirY: 1,
+            mat: weaponMat,
+            glowMat,
+          }),
+        )
+      }
       break
     }
     default:
@@ -633,6 +688,40 @@ function buildMidWingPods(params, stations, { irng, weaponMat, glowMat, skinned 
         pod.rotation.x = Math.PI / 2 // axis -> +Z; the narrow (fore) end forward
         pod.position.set(st.x, yFace + dirY * r * 0.3, z)
         g.add(pod)
+      } else if (shape === 'gunpod') {
+        // A gun pod: an elongated housing (cylinder, no turret/mount parts) with
+        // weapon barrels exposed at its tip. Barrels roll their own spec from the
+        // wings' per-wing rng stream, pointing +Z (the travel axis).
+        const podLen = r * 4.5
+        const podR = r * 0.75
+        // Housing: a simple elongated cylinder embedded into the wing face.
+        const housing = new THREE.Mesh(
+          new THREE.CylinderGeometry(podR, podR * 0.85, podLen, 8),
+          weaponMat,
+        )
+        housing.name = 'wingPodGunHousing'
+        housing.rotation.x = Math.PI / 2 // axis -> +Z
+        housing.position.set(st.x, yFace + dirY * podR * 0.5, z)
+        g.add(housing)
+        if (skinned) addCollarBand(g, { x: st.x, y: yFace + dirY * podR * 0.5, z, r: podR, mat: weaponMat })
+
+        // Barrels: roll a weapon spec but emit ONLY the barrels (no mount, no tip
+        // unless it's a muzzle accent that belongs on the barrel itself).
+        const preset = rollWeaponSpec(irng)
+        const barrelCount = Math.round(lerp(preset.count[0], preset.count[1], irng.next()))
+        const thickness = biasedThickness(preset.thickness[0], preset.thickness[1], irng.next())
+        const lengthMult = Math.max(lerp(preset.length[0], preset.length[1], irng.next()), BARREL_MIN_LENGTH_FRAC)
+        const br = podR * 0.5 * thickness
+        const bl = podLen * 0.4 * lengthMult
+
+        // Barrels emerge from the pod's fore end, pointing +Z.
+        const barrelZ = z + podLen * 0.5
+        const barrelY = yFace + dirY * podR * 0.5
+        const barrelSpread = br * 0.36
+        for (let k = 0; k < barrelCount; k++) {
+          const bx = barrelCount === 1 ? st.x : st.x + (k - (barrelCount - 1) / 2) * barrelSpread
+          g.add(buildBarrel(preset.barrel, weaponMat, { R: podR, x: bx, y: barrelY, z: barrelZ, br, bl, nameSuffix: barrelCount > 1 ? String(k) : '' }))
+        }
       }
       // Any other shape (including a legacy 'cyl' from an old saved config —
       // normalizeConfig already falls it back to 'none') adds nothing.
@@ -641,19 +730,39 @@ function buildMidWingPods(params, stations, { irng, weaponMat, glowMat, skinned 
   return g
 }
 
-// Surface weapons: 0-N gun emplacements on the wing's TOP face (dirY = +1, the
-// deck-gun read), composed from the exported weapon part families, barrels +Z,
-// the mount base embedded into the face (WING_WEAPON_EMBED).
+// Surface weapons: 0-N gun emplacements mounted directly on the wing's face(s),
+// composed from the exported weapon part families, barrels +Z, the mount base
+// embedded into the face (WING_WEAPON_EMBED). Placement honors surfaceWeaponSide
+// (top / bottom / both) and weaponBias (neutral / leading / trailing chord bias).
 function buildSurfaceWeapons(params, stations, { irng, weaponMat, glowMat }) {
   const g = new THREE.Group()
   g.name = 'wingGuns'
   const n = Math.max(0, Math.round(params.surfaceWeapons ?? 0))
+  if (n === 0) return g
+
+  // Determine which faces to mount on.
+  const side = params.surfaceWeaponSide ?? 'top'
+  const faces = side === 'both' ? [1, -1] : [side === 'top' ? 1 : -1]
+
+  // Chordwise z-bias range: leading (forward half), trailing (aft half), or
+  // neutral (full chord). zFrac is a fraction of the local chord.
+  const bias = params.weaponBias ?? 'neutral'
+  const zMin = bias === 'leading' ? -0.4 : bias === 'trailing' ? 0 : -0.3
+  const zMax = bias === 'leading' ? 0 : bias === 'trailing' ? 0.4 : 0.3
+
   for (let k = 0; k < n; k++) {
     const tW = n === 1 ? 0.6 : 0.35 + (0.5 * k) / (n - 1)
     const st = stationAt(stations, tW)
     const R = st.chord * 0.2
-    const y = st.y + st.ht - R * WING_WEAPON_EMBED
-    g.add(buildWingWeapon(irng, { R, len: R * 0.95, x: st.x, y, z: st.z, dirY: 1, mat: weaponMat, glowMat }))
+    // Seeded chordwise offset within the bias range.
+    const zFrac = irng.range(zMin, zMax)
+    const z = st.z + zFrac * st.chord
+
+    for (const dirY of faces) {
+      const yFace = st.y + dirY * st.ht
+      const y = yFace - dirY * R * WING_WEAPON_EMBED
+      g.add(buildWingWeapon(irng, { R, len: R * 0.95, x: st.x, y, z, dirY, mat: weaponMat, glowMat }))
+    }
   }
   return g
 }

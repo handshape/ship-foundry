@@ -2014,6 +2014,36 @@ function buildNacelle(rng, ctx) {
     buildNacelleStrut(group, side, surface, sideExtent, cy, z, len, r, mat, cfg)
   }
 
+  // --- Weapons on the leading tip of the nacelle pod --------------------------
+  const tipWeapons = Math.max(0, Math.round(cfg.tipWeapons ?? 0))
+  if (tipWeapons > 0) {
+    // Mount weapons on the fore end of the pod, pointing +Z (forward).
+    const foreZ = z + len * 0.5
+    for (let w = 0; w < tipWeapons; w++) {
+      const weaponR = r * 0.7
+      const preset = rollWeaponSpec(rng)
+      const barrelCount = Math.round(lerp(preset.count[0], preset.count[1], rng.next()))
+      const thickness = biasedThickness(preset.thickness[0], preset.thickness[1], rng.next())
+      const lengthMult = Math.max(lerp(preset.length[0], preset.length[1], rng.next()), BARREL_MIN_LENGTH_FRAC)
+      const br = weaponR * 0.5 * thickness
+      const bl = weaponR * 2.5 * lengthMult
+
+      const weaponGroup = new THREE.Group()
+      weaponGroup.name = `nacelleTipWeapon${w}`
+
+      // Barrels emerge from the pod's fore end.
+      const barrelSpread = br * 0.36
+      const barrelZ = foreZ + br * 0.5
+      const barrelY = cy
+      for (let k = 0; k < barrelCount; k++) {
+        const bx = barrelCount === 1 ? podCenter.x : podCenter.x + (k - (barrelCount - 1) / 2) * barrelSpread
+        weaponGroup.add(buildBarrel(preset.barrel, mat, { R: weaponR, x: bx, y: barrelY, z: barrelZ, br, bl, nameSuffix: barrelCount > 1 ? String(k) : '' }))
+      }
+
+      group.add(weaponGroup)
+    }
+  }
+
   return group
 }
 
@@ -3663,7 +3693,7 @@ function makeHangarFog(glowMat) {
 //   pod:           a rounded hangar pod with a glowing docking-ring door.
 //   dock:          an open docking gantry with glowing guide-lights at the mouth.
 function buildHangar(rng, ctx) {
-  const { mat, hull, surface, fore, t } = ctx
+  const { mat, hull, surface, fore, t, hullGroup } = ctx
   const cfg = ctx.params.hangar
   const style = HANGAR_STYLES.includes(cfg.style) ? cfg.style : 'bay'
   const position = HANGAR_POSITIONS.includes(cfg.position) ? cfg.position : 'side'
@@ -3678,6 +3708,15 @@ function buildHangar(rng, ctx) {
   const h = hull.height * 0.42
   const d = hull.length * 0.18
 
+  // Seat the bay's CENTRE on the hull surface so the opening (built along local
+  // +X, the outboard face) is flush with the hull and the cavity recesses
+  // INTO the hull — the side-position convention. For the centreline positions
+  // (belly, chin) the opening face is the plane w/2 from the centre along the
+  // outboard direction, so the centre sits w/2 ABOVE the hull surface (the
+  // opening face lands exactly on it, flush). The old `botY - h*0.15` /
+  // `botY - h*0.3` seats placed the centre BELOW the surface, burying most of
+  // the box and leaving the opening face floating under the hull — the
+  // degenerate belly placement.
   let cx, cy, cz, rotY = 0, rotX = 0
   // Centreline positions (chin, belly, nose) sit on the hull's bottom/fore
   // centreline. They must NOT be mirrored: the half-group mirror would
@@ -3685,47 +3724,111 @@ function buildHangar(rng, ctx) {
   // geometry that can appear to float outside the hull. `isCentreline` flags
   // these so the caller can skip the mirror.
   const isCentreline = position === 'chin' || position === 'belly' || position === 'nose'
+  // Real surface Y at the centreline column (x=0) near a given z: the geometry's
+  // min/max Y for |x| <= 3 within [z - halfSpan, z + halfSpan]. surfaceAt's
+  // 'bottom' is the CROSSBEAM anchor on twin hulls (the centreline waist), not
+  // the tube belly — a centreline bay seated on it floats in the inter-tube
+  // gap. The geometry sample answers the real bottom/top for every archetype
+  // (and degrades to the anchor when the hull has no geometry). The seat uses
+  // the bay's CENTRE z (the most visible point): the bay is a rigid box, so on
+  // a curved belly (disc/saucer) its flat opening face cannot be flush along
+  // the whole z-span — the centre is seated flush and the ends may slightly
+  // interpenetrate or clear the hull.
+  const centreYRange = (z, halfSpan, dir) => {
+    if (!surface.hasGeometry) return surface.surfaceAt(dir, z)
+    let minY = Infinity
+    let maxY = -Infinity
+    const v = new THREE.Vector3()
+    hullGroup.traverse((o) => {
+      if (!o.isMesh) return
+      const g = o.geometry
+      if (!g || !g.attributes?.position) return
+      const pos = g.attributes.position
+      const m = new THREE.Matrix4().copy(o.matrixWorld)
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m)
+        if (Math.abs(v.z - z) > halfSpan || Math.abs(v.x) > 3) continue
+        if (v.y < minY) minY = v.y
+        if (v.y > maxY) maxY = v.y
+      }
+    })
+    if (dir === 'bottom') return Number.isFinite(minY) ? minY : surface.surfaceAt('bottom', z)
+    return Number.isFinite(maxY) ? maxY : surface.surfaceAt('top', z)
+  }
+  // Seat the bay's centre on the hull surface sampled at the bay's centre z
+  // (tight window — see centreYRange above).
+  const seatY = (z, dir) => centreYRange(z, Math.max(0.5, hull.length * 0.02), dir)
+  // Real fore-tip Z of the hull geometry (the nose seat must sit ON the tip,
+  // not on the fixed fore anchor, which under-reads tapered/short noses —
+  // measured: a disc nose hangs 5 units clear of the hull when seated on the
+  // anchor). Falls back to the anchor when the hull has no geometry.
+  const noseZ = (() => {
+    if (!surface.hasGeometry) return surface.surfaceAt('fore', 0)
+    let zMax = -Infinity
+    const v = new THREE.Vector3()
+    hullGroup.traverse((o) => {
+      if (!o.isMesh) return
+      const g = o.geometry
+      if (!g || !g.attributes?.position) return
+      const pos = g.attributes.position
+      const m = new THREE.Matrix4().copy(o.matrixWorld)
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m)
+        if (v.z > zMax) zMax = v.z
+      }
+    })
+    return Number.isFinite(zMax) ? zMax : surface.surfaceAt('fore', 0)
+  })()
   if (position === 'side') {
     cz = -hull.length * 0.08
     const sideExt = surface.surfaceAt('side', cz)
     cx = side * (sideExt + w * 0.1)
     cy = 0
   } else if (position === 'nose') {
-    // Mounted on the hull's nose, opening forward (+Z).
-    const noseZ = surface.surfaceAt('fore', 0)
+    // Mounted on the hull's nose, opening forward (+Z): the centre sits just
+    // clear of the real tip so the bay projects forward from it.
     cz = noseZ + d * 0.25
     cx = 0
     cy = hull.height * 0.1
   } else if (position === 'chin') {
-    // Under the nose, opening forward-and-down. Placed at the fore anchor's
-    // z, below the hull's bottom surface.
+    // Under the nose, opening forward-and-down. The bay's OUTBOARD face (local
+    // +X, the opening) maps to the down-forward direction after rotation, so
+    // the centre sits w/2 along the opening direction from the hull surface —
+    // the opening face is flush with the hull at the seat point and the cavity
+    // recesses into it.
     const zChin = lerp(-hull.length * 0.1, fore.z, 0.6)
-    const botY = -Math.abs(surface.surfaceAt('bottom', zChin))
+    const botY = seatY(zChin, 'bottom')
     cz = zChin
     cx = 0
-    cy = botY - h * 0.3
+    cy = botY + w * 0.5
     rotX = Math.PI * 0.35
   } else {
-    // belly: on the hull's bottom, midship, opening downward. The outboard face
-    // (built along local +X) must point straight down (-Y). We handle this with
-    // a dedicated inner Z-rotation (see below) rather than the group's Y/X
-    // rotation, because mapping +X to -Y requires a rotation about Z.
+    // belly: on the hull's bottom, midship, opening downward. The bay's
+    // OUTBOARD face (local +X, the opening) maps to world -Y after the belly
+    // rotation, so the centre sits w/2 ABOVE the hull bottom — the opening
+    // face is flush with the hull at the seat point and the cavity recesses
+    // into it. (Seating the centre AT the hull bottom would leave the opening
+    // face w/2 below the hull — the degenerate floating-bay placement.) The
+    // seat samples the hull bottom at the bay's centre z: the bay is a rigid
+    // box, so it cannot be flush along its whole z-span on a curved belly
+    // (disc/saucer) — the centre is the most visible point and the ends may
+    // slightly interpenetrate or clear the hull.
     cz = lerp(-hull.length * 0.3, hull.length * 0.1, t)
-    const botY = -Math.abs(surface.surfaceAt('bottom', cz))
+    const botY = seatY(cz, 'bottom')
     cx = 0
-    cy = botY - h * 0.15
+    cy = botY + w * 0.5
   }
 
   // For centreline positions, the hangar's "outboard" face should point down
-  // (or forward for nose), not along X. The inner builders use `side` to
-  // orient the outboard face; for centreline hangars we use side=1 (so the
-  // outboard face is +X in local space) and then rotate the whole group so
-  // that +X maps to the desired world direction:
-  //   nose: +X -> +Z (rotY = PI/2)
-  //   chin: +X -> down-and-forward (rotY = PI/2, then rotX = PI*0.35)
-  //   belly: handled by a dedicated inner Z-rotation (rotZ = -PI/2)
-  if (position === 'nose') rotY = Math.PI / 2
-  else if (position === 'chin') rotY = Math.PI / 2
+  // (belly/chin) or forward (nose), not along X. The inner builders build the
+  // outboard face along +X; for centreline hangars we use side=1 (outboard =
+  // +X in local space) and then rotate the whole group so +X maps to the
+  // desired world direction:
+  //   nose: +X -> +Z (rotY = -PI/2)
+  //   chin: +X -> down-and-forward (rotY = -PI/2, then rotX = PI*0.35)
+  //   belly: +X -> -Y (rotZ = -PI/2, on the inner wrapper)
+  if (position === 'nose') rotY = -Math.PI / 2
+  else if (position === 'chin') rotY = -Math.PI / 2
 
   // Inner geometry is built at the local origin (cx=0, cy=0, z=0) with the
   // outboard face along +X. The outer group handles world positioning and
@@ -3753,10 +3856,15 @@ function buildHangar(rng, ctx) {
   // inner geometry in a dedicated group rotated -90° about Z: this maps +X
   // -> -Y (outboard face down) and keeps +Z (depth) along the hull's fore-aft
   // axis, so the bay's length runs fore-to-aft and the opening faces down.
+  // The wrapper MUST declare rotation.order = 'YXZ' before setting the Z
+  // angle: the default 'XYZ' applies Z FIRST (innermost), and since the
+  // wrapper has no other rotation the Z angle would be a no-op — the opening
+  // would keep facing +X (sideways) instead of down.
   let content = inner
   if (position === 'belly') {
     const zRot = new THREE.Group()
     zRot.name = 'hangar:bellyZ'
+    zRot.rotation.order = 'YXZ'
     zRot.rotation.z = -Math.PI / 2
     zRot.add(inner)
     content = zRot
@@ -4540,7 +4648,7 @@ export function generateModules(
   )
 
   const density = clamp(params.density ?? 0.5, 0, 1)
-  const ctxBase = { mat, glowMat, hull, top, bottom, port, starboard, fore, aft, params, surface, glowColor, color, accent, seed }
+  const ctxBase = { mat, glowMat, hull, top, bottom, port, starboard, fore, aft, params, surface, glowColor, color, accent, seed, hullGroup, hullInfo }
 
   // Strong-symmetry bias: paired modules are built as a single "half" group and
   // then mirrored across the hull centreline (X) to their port twin. Modules
